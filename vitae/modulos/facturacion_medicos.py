@@ -634,6 +634,14 @@ def _guardar(st: Any, almacen: Almacen, tabla: str, df: pd.DataFrame, ok: str) -
     st.rerun()
 
 
+def elegir(w: Any, label: str, opciones: list[str], key: str, **k: Any) -> Any:
+    """Selector de profesional: si arriba ya se eligió uno (queda una sola opción real), no se muestra."""
+    reales = [o for o in opciones if o not in ("Todos", "Todas")]
+    if len(reales) == 1:
+        return reales[0]
+    return w.selectbox(label, opciones, key=key, **k)
+
+
 def _meses_para_elegir(hoy: date) -> list[str]:
     actual = pd.Period(hoy, freq="M")
     return [str(actual + 1)] + [str(actual - i) for i in range(0, 24)]
@@ -658,9 +666,18 @@ def render(st: Any, almacen: Almacen, hoy: date | None = None) -> None:
     fac = preparar_facturas(almacen.leer(TABLA_FACTURAS), prof, hoy)
     pag = preparar_pagos(almacen.leer(TABLA_PAGOS))
     nombres = nombres_activos(prof)
+    if nombres:  # todo lo de abajo es de un profesional
+        quien = st.segmented_control("Profesional", nombres, default=nombres[0], key="fm_profesional",
+                                     label_visibility="collapsed") or nombres[0]
+        if quien not in nombres:
+            quien = nombres[0]
+        fac, pag, nombres = fac[fac["profesional"] == quien], pag[pag["profesional"] == quien], [quien]
+    secciones = [s_ for s_ in SECCIONES if s_ != SWISS or SWISS_PROFESIONAL in nombres]
     pro.kpis(st, fac, pag, hoy)
-    seccion = st.segmented_control("Sección", SECCIONES, default="Resumen", key="fm_seccion",
+    seccion = st.segmented_control("Sección", secciones, default="Resumen", key="fm_seccion",
                                    label_visibility="collapsed") or "Resumen"
+    if seccion not in secciones:
+        seccion = "Resumen"
     if seccion == "Resumen":
         pro.render_resumen(st, almacen, fac, pag, prof, nombres, hoy)
     elif seccion == "CMS":
@@ -728,7 +745,7 @@ def _render_cms(st: Any, almacen: Almacen, fac: pd.DataFrame, prof: pd.DataFrame
     with st.expander("Cargar liquidación CMS", expanded=cms.empty):
         with st.form("fm_nuevo_cms", clear_on_submit=True):
             a, b, c = st.columns(3)
-            profesional = a.selectbox("Profesional", nombres, key="fm_cms_prof")
+            profesional = elegir(a, "Profesional", nombres, key="fm_cms_prof")
             codigo = b.text_input("Código", key="fm_cms_codigo")
             fecha = c.date_input("Fecha", value=hoy, format="DD/MM/YYYY", key="fm_cms_fecha")
             d, e, g = st.columns(3)
@@ -747,7 +764,7 @@ def _render_cms(st: Any, almacen: Almacen, fac: pd.DataFrame, prof: pd.DataFrame
             else:
                 _guardar(st, almacen, TABLA_FACTURAS, nuevo, "Liquidación CMS guardada.")
     f1, f2 = st.columns(2)
-    quien = f1.selectbox("Profesional", ["Todos"] + nombres, key="fm_cms_f_prof")
+    quien = elegir(f1, "Profesional", ["Todos"] + nombres, key="fm_cms_f_prof")
     os_f = f2.selectbox("Obra social", ["Todas"] + obras, key="fm_cms_f_os")
     anio, mes = _filtro_periodo(st, cms, cms.iloc[0:0], "fm_cms_f")
     x = filtrar(cms, profesional="" if quien == "Todos" else quien, anio=anio, mes=mes)
@@ -791,7 +808,7 @@ def _render_facturas(st: Any, almacen: Almacen, fac: pd.DataFrame, prof: pd.Data
     with st.expander("Cargar factura", expanded=fac.empty):
         with st.form("fm_nueva_factura", clear_on_submit=True):
             a, b, c = st.columns(3)
-            profesional = a.selectbox("Profesional", nombres, key="fm_nf_prof")
+            profesional = elegir(a, "Profesional", nombres, key="fm_nf_prof")
             canal = b.selectbox("Canal", [c for c in CANALES if c != CMS], key="fm_nf_canal")
             fecha = c.date_input("Fecha de la factura", value=hoy, format="DD/MM/YYYY", key="fm_nf_fecha")
             d, e, g = st.columns(3)
@@ -814,7 +831,7 @@ def _render_facturas(st: Any, almacen: Almacen, fac: pd.DataFrame, prof: pd.Data
             else:
                 _guardar(st, almacen, TABLA_FACTURAS, nuevo, "Factura guardada.")
     f1, f2 = st.columns(2)
-    quien = f1.selectbox("Profesional", ["Todos"] + nombres, key="fm_fac_prof")
+    quien = elegir(f1, "Profesional", ["Todos"] + nombres, key="fm_fac_prof")
     canal_f = f2.selectbox("Canal", ["Todos"] + [c for c in CANALES if c != CMS], key="fm_fac_canal")
     anio, mes = _filtro_periodo(st, fac, fac.iloc[0:0], "fm_fac")
     x = filtrar(fac, profesional="" if quien == "Todos" else quien, anio=anio, mes=mes)
@@ -863,7 +880,7 @@ def _render_pagos(st: Any, almacen: Almacen, fac: pd.DataFrame, pag: pd.DataFram
     with st.expander("Registrar pago del profesional", expanded=pag.empty):
         with st.form("fm_nuevo_pago", clear_on_submit=True):
             a, b, c = st.columns(3)
-            profesional = a.selectbox("Profesional", nombres, key="fm_np_prof")
+            profesional = elegir(a, "Profesional", nombres, key="fm_np_prof")
             fecha = b.date_input("Fecha del pago", value=hoy, format="DD/MM/YYYY", key="fm_np_fecha")
             importe = c.number_input("Importe", min_value=0.0, step=1000.0, format="%.2f", key="fm_np_importe")
             d, e, g = st.columns(3)
@@ -881,7 +898,7 @@ def _render_pagos(st: Any, almacen: Almacen, fac: pd.DataFrame, pag: pd.DataFram
                 st.error(error)
             else:
                 _guardar(st, almacen, TABLA_PAGOS, nuevo, "Pago registrado.")
-    quien = st.selectbox("Profesional", ["Todos"] + nombres, key="fm_pag_prof")
+    quien = elegir(st, "Profesional", ["Todos"] + nombres, key="fm_pag_prof")
     x = filtrar(pag, profesional="" if quien == "Todos" else quien)
     x = x.sort_values("_fecha", ascending=False, na_position="last", kind="mergesort")
     if x.empty:
@@ -911,7 +928,7 @@ def _render_cuenta(st: Any, fac: pd.DataFrame, pag: pd.DataFrame, nombres: list[
     if not todos:
         st.info("Todavía no hay profesionales.")
         return
-    quien = st.selectbox("Profesional", todos, key="fm_cc_prof")
+    quien = elegir(st, "Profesional", todos, key="fm_cc_prof")
     pm = por_mes(fac, pag, quien)
     saldo = float(pm["Saldo acumulado"].iloc[-1]) if len(pm) else 0.0
     _tarjetas(st, [("Saldo a cobrarle", pesos(saldo), quien)])

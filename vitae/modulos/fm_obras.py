@@ -216,6 +216,7 @@ def render(st: Any, almacen: Any, canal: str, fac: pd.DataFrame, prof: pd.DataFr
         _cargar_swiss(st, almacen, prof, nombres, hoy, todo.empty)
     else:
         falta = faltan_de_arca(almacen, fac, canal)
+        falta = falta[falta["profesional"].isin(nombres)] if len(falta) and nombres else falta
         if len(falta):
             c1, c2 = st.columns([3, 1])
             c1.warning(f"{len(falta)} factura(s) a {canal} emitidas en ARCA que todavía no están acá "
@@ -229,7 +230,7 @@ def render(st: Any, almacen: Any, canal: str, fac: pd.DataFrame, prof: pd.DataFr
         return
     quienes = sorted(set(todo["profesional"]))
     c1, c2 = st.columns(2)
-    quien = c1.selectbox("Profesional", (["Todos"] if len(quienes) > 1 else []) + quienes, key=f"fm_os_q_{canal}")
+    quien = fm.elegir(c1, "Profesional", (["Todos"] if len(quienes) > 1 else []) + quienes, key=f"fm_os_q_{canal}")
     anios = sorted({str(int(y)) for y in todo["_fecha"].dt.year.dropna()}, reverse=True)
     anio = c2.selectbox("Año", ["Todos"] + anios, key=f"fm_os_a_{canal}")
     x = todo if quien == "Todos" else todo[todo["profesional"] == quien]

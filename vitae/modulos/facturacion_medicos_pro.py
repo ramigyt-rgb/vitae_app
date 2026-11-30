@@ -681,11 +681,12 @@ def _render_receptores(st: Any, almacen: Any, a: pd.DataFrame, mapa: dict[str, s
 
 def render_arca(st: Any, almacen: Any, fac: pd.DataFrame, prof: pd.DataFrame, nombres: list[str], hoy: date) -> None:
     a = preparar_arca(almacen.leer(fm.TABLA_ARCA))
+    a = a[a["profesional"].isin(nombres)] if len(a) and nombres else a
     vista = st.segmented_control("Ver", ["Emitidas", "Recibidas", "Control", "Importar"], default="Emitidas",
                                  key="fm_arca_vista", label_visibility="collapsed") or "Emitidas"
     if vista == "Importar":
         c1, c2 = st.columns([1, 2])
-        elegido = c1.selectbox("Profesional", nombres, key="fm_arca_prof")
+        elegido = fm.elegir(c1, "Profesional", nombres, key="fm_arca_prof")
         archivos_ = c2.file_uploader("Mis Comprobantes (emitidos o recibidos)", type=["xlsx", "xls", "csv"],
                                      accept_multiple_files=True, key="fm_arca_up")
         if not archivos_:
@@ -742,7 +743,7 @@ def render_arca(st: Any, almacen: Any, fac: pd.DataFrame, prof: pd.DataFrame, no
         return
     sentido = arca.EMITIDA if vista == "Emitidas" else arca.RECIBIDA
     c1, c2, c3 = st.columns(3)
-    quien = c1.selectbox("Profesional", ["Todos"] + nombres, key=f"fm_arca_q_{vista}")
+    quien = fm.elegir(c1, "Profesional", ["Todos"] + nombres, key=f"fm_arca_q_{vista}")
     anios = sorted({str(y) for y in a["_fecha"].dt.year.dropna().astype(int)}, reverse=True)
     anio = c2.selectbox("Año", ["Todos"] + anios, key=f"fm_arca_a_{vista}")
     buscar = c3.text_input("Buscar", key=f"fm_arca_b_{vista}", placeholder="Nombre, CUIT, número…")
@@ -794,7 +795,7 @@ def render_cobranzas(st: Any, almacen: Any, fac: pd.DataFrame, nombres: list[str
         fm._tabla_pesos(st, por.rename(columns={"_pagador": "Pagador", "sum": "Pendiente", "count": "Registros"}),
                         ["Pendiente"])
     c1, c2 = st.columns(2)
-    quien = c1.selectbox("Profesional", ["Todos"] + nombres, key="fm_cob_q")
+    quien = fm.elegir(c1, "Profesional", ["Todos"] + nombres, key="fm_cob_q")
     pagador = c2.selectbox("Pagador", ["Todos"] + list(por["_pagador"]), key="fm_cob_p")
     x = p if quien == "Todos" else p[p["profesional"] == quien]
     x = x if pagador == "Todos" else x[x["_pagador"] == pagador]
@@ -845,7 +846,7 @@ def liquidacion_pdf_boton(st: Any, fac: pd.DataFrame, pag: pd.DataFrame, nombres
     if not nombres:
         return
     c1, c2 = st.columns(2)
-    quien = c1.selectbox("Liquidación en PDF de", nombres, key="fm_pdf_q")
+    quien = fm.elegir(c1, "Liquidación en PDF de", nombres, key="fm_pdf_q")
     meses = sorted({m for m in fac.loc[fac["profesional"] == quien, "_periodo"] if m}, reverse=True)
     mes = c2.selectbox("Mes", ["Todo"] + meses, key="fm_pdf_m", format_func=lambda m: "Todo" if m == "Todo" else nombre_mes_es(m))
     try:
