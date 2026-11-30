@@ -994,19 +994,24 @@ _CSS = """
  .cj-titulo{flex-direction:column;align-items:flex-start;gap:.1rem;padding:.55rem .7rem}
 }
 .cj-movil{display:none}
-div[class*="st-key-cjblk_"]{border:1px solid #E8E3E6;border-radius:12px;overflow:hidden;background:#fff;gap:0 !important;
- margin-bottom:.9rem}
+div[class*="st-key-cjblk_"]{border:1px solid #E8E3E6;border-radius:12px;overflow:hidden;background:#fff;
+ gap:0 !important;padding:0 !important;margin-bottom:.9rem}
 div[class*="st-key-cjblk_"] div[data-testid="stVerticalBlock"]{gap:0 !important}
-div[class*="st-key-cjblk_"] div[data-testid="stHorizontalBlock"]{gap:0 !important;flex-wrap:nowrap !important;
- align-items:stretch}
-div[class*="st-key-cjblk_"] div[data-testid="stColumn"]{min-width:0 !important}
-div[class*="st-key-cjblk_"] div[data-testid="stColumn"]:first-child{flex:1 1 auto !important;width:auto !important}
-div[class*="st-key-cjblk_"] div[data-testid="stColumn"]:last-child{flex:0 0 40px !important;width:40px !important;
- display:flex;align-items:center;justify-content:center;border-top:1px solid #F1ECEF}
+div[class*="st-key-cjblk_"] div[data-testid="stElementContainer"],div[class*="st-key-cjblk_"] div[data-testid="stMarkdown"],
+div[class*="st-key-cjblk_"] div[data-testid="stMarkdownContainer"],div[class*="st-key-cjblk_"] .stMarkdown{
+ margin:0 !important;padding:0 !important}
 div[class*="st-key-cjblk_"] div[data-testid="stMarkdownContainer"] p{margin:0}
-div[class*="st-key-cjblk_"] div[data-testid="stElementContainer"]{margin:0}
-div[class*="st-key-cjrec_"] button{min-height:1.6rem;height:1.6rem;padding:0 .35rem;border-radius:6px;color:#8C2853}
-div[class*="st-key-cjrec_"] button:hover{background:#F7E9EF}
+.cj-pad-rec .cj-titulo,.cj-pad-rec .cj-cols,.cj-pad-rec .cj-row{padding-right:calc(.9rem + 40px)}
+div[class*="st-key-cjrm_"]{border-top:1px solid #F1ECEF}
+div[class*="st-key-cjrm_"] .cj-row{border-top:0;background:transparent !important}
+div[class*="st-key-cjrm_"] div[data-testid="stHorizontalBlock"]{gap:0 !important;flex-wrap:nowrap !important}
+div[class*="st-key-cjrm_"] div[data-testid="stColumn"]{min-width:0 !important}
+div[class*="st-key-cjrm_"] div[data-testid="stColumn"]:first-child{flex:1 1 auto !important;width:auto !important}
+div[class*="st-key-cjrm_"] div[data-testid="stColumn"]:last-child{flex:0 0 40px !important;width:40px !important;
+ max-width:40px !important}
+div[class*="st-key-cjrec_"]{display:flex;justify-content:center}
+div[class*="st-key-cjrec_"] button{min-height:1.8rem;height:1.8rem;width:1.8rem;padding:0;border-radius:7px;color:#8C2853}
+div[class*="st-key-cjrec_"] button:hover{background:#F7E9EF;color:#5E1A39}
 </style>
 """
 
@@ -1025,13 +1030,13 @@ def _fila(fecha: str, desc: str, ent: str, sal: str, sdo: str, quien: str, *, cl
 def planilla_html(d: pd.DataFrame, mes: str, moneda: str = "ARS", *, rubro: str | None = None,
                   buscar: str = "", titulo: str = "", col_quien: str = "Quién") -> str:
     cab, filas, pie = planilla_partes(d, mes, moneda, rubro=rubro, buscar=buscar, titulo=titulo, col_quien=col_quien)
-    return '<div class="cj-tabla">' + cab + "".join(h for _, h, _ in filas) + pie + "</div>"
+    return '<div class="cj-tabla">' + cab + "".join(f[1] for f in filas) + pie + "</div>"
 
 
 def planilla_partes(d: pd.DataFrame, mes: str, moneda: str = "ARS", *, rubro: str | None = None,
                     buscar: str = "", titulo: str = "",
-                    col_quien: str = "Quién") -> tuple[str, list[tuple[Any, str, bool]], str]:
-    """(encabezado, [(índice de la fila, html, ¿lleva recibo?)], pie) de la planilla del mes."""
+                    col_quien: str = "Quién") -> tuple[str, list[tuple[Any, str, bool, str]], str]:
+    """(encabezado, [(índice de la fila, html, ¿lleva recibo?, color de fondo)], pie) de la planilla del mes."""
     r = resumen_mes(d, mes, moneda)
     m_ = _movs(d)
     filas = m_[(m_["_mes"] == mes) & (m_["_moneda"] == moneda) & (~m_["_inicial"])].sort_values(
@@ -1045,7 +1050,7 @@ def planilla_partes(d: pd.DataFrame, mes: str, moneda: str = "ARS", *, rubro: st
         filas = filas[pd.Series(mascara, index=filas.index, dtype=bool)]  # lista vacía ≠ «ninguna columna»
     din = lambda v: dinero(v, moneda)  # noqa: E731
     partes: list[str] = []
-    filas_html: list[tuple[Any, str, bool]] = []
+    filas_html: list[tuple[Any, str, bool, str]] = []
     if titulo:
         partes.append(f'<div class="cj-titulo"><b>{html.escape(titulo)}</b>'
                       f'<span>{r["movimientos"]} movimientos · saldo {din(r["saldo"])}</span></div>')
@@ -1069,7 +1074,8 @@ def planilla_partes(d: pd.DataFrame, mes: str, moneda: str = "ARS", *, rubro: st
                                          din(f["_entrada"]) if f["_entrada"] else "",
                                          din(f["_salida"]) if f["_salida"] else "", "" if filtrado else din(corrido),
                                          f["_quien"], estilo=estilo, movil=movil, meta=meta, nota=f["_obs"]),
-                           bool(f["_entrada"] > 0.004 and not f["_transferencia"])))
+                           bool(f["_entrada"] > 0.004 and not f["_transferencia"]),
+                           FONDO_RUBRO[f["_rubro"]] if f["_rubro"] != GENERAL else ""))
     cabecera = "".join(partes)
     partes = []
     if filtrado:
@@ -1148,22 +1154,26 @@ def mostrar_planilla(d: pd.DataFrame, mes: str, moneda: str = "ARS", *, tabla: s
         st.markdown(planilla_html(d, mes, moneda, **opciones), unsafe_allow_html=True)
         return
     cab, filas, pie = planilla_partes(d, mes, moneda, **opciones)
-    if not any(rec for _, _, rec in filas):
-        st.markdown('<div class="cj-tabla">' + cab + "".join(h for _, h, _ in filas) + pie + "</div>",
+    if not any(f[2] for f in filas):
+        st.markdown('<div class="cj-tabla">' + cab + "".join(f[1] for f in filas) + pie + "</div>",
                     unsafe_allow_html=True)
         return
     bloque = re.sub(r"[^A-Za-z0-9_]+", "_", f"{k}{clave}_{moneda}")
+    # Encabezado y totales de ancho completo (con lugar a la derecha para la columna del botón);
+    # cada movimiento, una fila con su botón, pintada entera con el color del rubro.
+    colores = "".join(f'div.st-key-cjrm_{bloque}_{i}{{background:{f[3]}}}' for i, f in enumerate(filas) if f[3])
     abrir = None
     with st.container(key=f"cjblk_{bloque}"):
-        izq, _ = st.columns([1, 0.04])
-        izq.markdown(cab, unsafe_allow_html=True)
-        for i, (idx, h, rec) in enumerate(filas):
-            a, b = st.columns([1, 0.04])
-            a.markdown(h, unsafe_allow_html=True)
-            if rec and b.button("🧾", key=f"cjrec_{bloque}_{i}", type="tertiary", help="Recibo de pago (PDF)"):
-                abrir = idx
-        izq, _ = st.columns([1, 0.04])
-        izq.markdown(pie, unsafe_allow_html=True)
+        st.markdown(f'<style>{colores}</style><div class="cj-pad-rec">{cab}</div>' if colores
+                    else f'<div class="cj-pad-rec">{cab}</div>', unsafe_allow_html=True)
+        for i, (idx, h, rec, _) in enumerate(filas):
+            with st.container(key=f"cjrm_{bloque}_{i}"):
+                a, b = st.columns([1, 0.04], vertical_alignment="center")
+                a.markdown(h, unsafe_allow_html=True)
+                if rec and b.button("", icon=":material/receipt_long:", key=f"cjrec_{bloque}_{i}", type="tertiary",
+                                    help="Recibo de pago (PDF)"):
+                    abrir = idx
+        st.markdown(f'<div class="cj-pad-rec">{pie}</div>', unsafe_allow_html=True)
     if abrir is not None:
         _dialogo_recibo(d, abrir, tabla, k)
 
