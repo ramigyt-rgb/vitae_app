@@ -21514,11 +21514,33 @@ def render_facturacion_pro(
     # DEUDA TOTAL: centro corporativo especializado, con gestión, migración,
     # evolución, vencimientos, pagos, simulador, IA y exportación.
     if "deuda_total" in str(table).lower() or "deuda_total" in _dt_norm(module_name):
-        render_deuda_total_pro(
-            df_original=df_base.copy(),
-            table=table,
-            module_name=module_name,
-        )
+        from vitae.modulos import deuda_total as _dtm
+
+        def _deuda_anterior() -> pd.DataFrame:
+            """Lo cargado en la versión anterior (deuda_total_manual), pasado a cortes."""
+            viejo = _dt_prepare(get_df("deuda_total_manual"))
+            filas = []
+            for _, r in viejo.iterrows():
+                corte = _dtm.corte_de(r.get("periodo"))
+                concepto = _dt_text(r.get("concepto")) or _dt_text(r.get("acreedor"))
+                if not corte or not concepto:
+                    continue
+                for mon, col in (("ARS", "saldo_ars"), ("USD", "saldo_usd")):
+                    v = _dt_number(r.get(col))
+                    if v > 0:
+                        filas.append({"corte": corte, "empresa": "VM" if str(r.get("empresa")) == "VM" else "VMR",
+                                      "grupo": _dtm.grupo_de(concepto), "concepto": concepto.upper(), "moneda": mon,
+                                      "importe": v, "nota": _dt_text(r.get("acreedor")), "orden": len(filas)})
+            return pd.DataFrame(filas)
+
+        try:
+            _dtm.render(st, leer=lambda: get_df("deuda_total_cortes"),
+                        guardar=lambda df_nuevo: sync_df_to_sheet("deuda_total_cortes", df_nuevo),
+                        leer_anterior=_deuda_anterior)
+        except Exception as exc:
+            if type(exc).__name__ in {"RerunException", "StopException"}:
+                raise
+            _vitae_render_error("No pude abrir Deuda total.", exc, context="deuda_total")
         return
 
     labels = get_fact_labels(module_name, cfg)
