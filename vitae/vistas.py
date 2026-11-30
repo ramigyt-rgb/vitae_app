@@ -414,7 +414,7 @@ def _auth_role_permissions(role: str) -> list[str]:
 # (un usuario por línea).
 USUARIOS_RESTRINGIDOS_POR_DEFECTO = {
     "jmartin": ["Planes de pagos y préstamos", "Deudas Impositivas VMR", "Deudas Impositivas VM"],
-    "paoa": ["Caja Administración", "Criopreservación"],
+    "paoa": ["Caja Administración", "Criopreservación", "Medicamentos Fertilidad"],
 }
 
 
@@ -466,6 +466,7 @@ _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formular
                         "crio_tarifas": "Criopreservación", "crio_mensajes": "Criopreservación",
                         "crio_protocolo": "Criopreservación",
                         "cuenta_corriente_vmr_pagos": "Cuenta Corriente VMR",
+                        "med_catalogo": "Medicamentos Fertilidad", "med_precios_historial": "Medicamentos Fertilidad",
                         "cuenta_corriente_vm_pagos": "Cuenta Corriente VM"}
 
 
@@ -2109,7 +2110,7 @@ def _dg_category(module_name: str, cfg: Dict[str, Any]) -> str:
     detail = _dg_norm(cfg.get("descripcion", ""))
     if ("farmacia" in identity or "caja administracion" in identity or "caja quirofano" in identity
             or "inversion" in identity
-            or "crio" in identity or str(cfg.get("tipo", "")) == "arca"):
+            or "crio" in identity or str(cfg.get("tipo", "")) in ("arca", "medicamentos")):
         return "Excluir"  # Caja Administración: lo rendido ya está en Caja VMR
     if "convenio" in identity or "nomenclador" in identity:
         return "Convenios"
@@ -21440,6 +21441,22 @@ def render_facturacion_pro(
             if type(exc).__name__ in {"RerunException", "StopException"}:
                 raise
             _vitae_render_error("No pude abrir Criopreservación.", exc, context="criopreservacion")
+        return
+
+    # MEDICAMENTOS FERTILIDAD (VMR): stock por lote, ingresos (→ Cuenta Corriente VMR), entregas a pacientes
+    # (cobro → Caja Administración o Banco Macro VMR), préstamos y precios. paoa ve todo menos costos.
+    if str(table).lower() == "med_movimientos":
+        from vitae.core.config import LOGO_PATH
+        from vitae.modulos import medicamentos_pantalla as _medp
+
+        try:
+            _medp.render(st, leer=get_df, guardar=lambda t, df_nuevo: sync_df_to_sheet(t, df_nuevo),
+                         usuario=str((_auth_current_user() or {}).get("usuario") or ""), es_admin=_auth_is_admin(),
+                         logo=LOGO_PATH if LOGO_PATH.exists() else None)
+        except Exception as exc:
+            if type(exc).__name__ in {"RerunException", "StopException"}:
+                raise
+            _vitae_render_error("No pude abrir Medicamentos Fertilidad.", exc, context="medicamentos")
         return
 
     # CAJA QUIRÓFANO (VM, efectivo): igual que Caja Administración; se le rinde a Germán (gvaldez) y al

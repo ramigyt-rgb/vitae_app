@@ -122,6 +122,30 @@ MODULES: Dict[str, Dict[str, Any]] = {
             ("observaciones", "textarea", False),
         ],
     },
+    "Medicamentos Fertilidad": {
+        "table": "med_movimientos",
+        "empresa": "VMR",
+        "tipo": "medicamentos",
+        "descripcion": "Medicamentos de fertilidad de VMR: cada fila es un movimiento (tipo Stock inicial, Ingreso, "
+                       "Entrega, Préstamo, Devolución, Ajuste, Traspaso, Control) de un medicamento, grupo (FIV óvulos "
+                       "propios, Ovodonación, Sobrantes), lote y vencimiento; cantidad positiva entra y negativa sale. El "
+                       "stock = suma de cantidad sin los anulados ni los historico=SI. modalidad de la entrega: "
+                       "Particular (cobrada: importe, forma_cobro), OSDE (sólo registro), Préstamo (devolver_antes) o Uso "
+                       "interno. Precios y mínimos en med_catalogo.",
+        "fields": [
+            ("fecha", "date", True),
+            ("tipo", "select", True, ["Stock inicial", "Ingreso", "Entrega", "Préstamo", "Devolución", "Ajuste",
+                                      "Traspaso", "Control"]),
+            ("medicamento", "text", True),
+            ("grupo", "select", False, ["FIV óvulos propios", "Ovodonación", "Sobrantes"]),
+            ("lote", "text", False),
+            ("vencimiento", "date", False),
+            ("cantidad", "number", True),
+            ("paciente", "text", False),
+            ("modalidad", "select", False, ["Particular", "OSDE", "Préstamo", "Uso interno"]),
+            ("importe", "money", False),
+        ],
+    },
     "Criopreservación": {
         "table": "criopreservacion",
         "empresa": "VMR",
