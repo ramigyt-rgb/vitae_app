@@ -563,8 +563,8 @@ class Almacen:
 # ---------------------------------------------------------------------------
 # Pantalla
 # ---------------------------------------------------------------------------
-SECCIONES = ["Resumen", "Facturas", "CMS", "OSPE", "OSDE", "Swiss Medical", "ARCA", "Cobranzas", "Pagos",
-             "Cuenta corriente", "Documentos", "Profesionales"]
+SECCIONES = ["Resumen", "Facturas", "CMS", "OSPE", "OSDE", "Swiss Medical", "Honorarios VMR", "ARCA", "Cobranzas",
+             "Pagos", "Cuenta corriente", "Documentos", "Profesionales"]
 
 
 def _filtro_periodo(st: Any, fac: pd.DataFrame, pag: pd.DataFrame, key: str) -> tuple[str, str]:
@@ -672,7 +672,16 @@ def render(st: Any, almacen: Almacen, hoy: date | None = None) -> None:
         if quien not in nombres:
             quien = nombres[0]
         fac, pag, nombres = fac[fac["profesional"] == quien], pag[pag["profesional"] == quien], [quien]
-    secciones = [s_ for s_ in SECCIONES if s_ != SWISS or SWISS_PROFESIONAL in nombres]
+    hon_vmr = None
+    if len(nombres) == 1:
+        try:  # lo que VMR facturó de sus prácticas y su 20 % (Honorarios médicos)
+            from vitae.modulos import fm_honorarios
+
+            hon_vmr = fm_honorarios.datos(almacen, nombres[0])
+        except Exception:
+            hon_vmr = None
+    secciones = [s_ for s_ in SECCIONES if (s_ != SWISS or SWISS_PROFESIONAL in nombres)
+                 and (s_ != "Honorarios VMR" or (hon_vmr is not None and len(hon_vmr)))]
     pro.kpis(st, fac, pag, hoy)
     seccion = st.segmented_control("Sección", secciones, default="Resumen", key="fm_seccion",
                                    label_visibility="collapsed") or "Resumen"
@@ -680,6 +689,15 @@ def render(st: Any, almacen: Almacen, hoy: date | None = None) -> None:
         seccion = "Resumen"
     if seccion == "Resumen":
         pro.render_resumen(st, almacen, fac, pag, prof, nombres, hoy)
+        if hon_vmr is not None and len(hon_vmr):
+            from vitae.modulos import fm_honorarios
+
+            st.markdown("##### Honorarios VMR")
+            fm_honorarios.tarjetas(st, hon_vmr, hoy)
+    elif seccion == "Honorarios VMR":
+        from vitae.modulos import fm_honorarios
+
+        fm_honorarios.render(st, almacen, nombres[0], hoy)
     elif seccion == "CMS":
         from vitae.modulos import fm_cms
 
