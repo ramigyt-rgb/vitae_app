@@ -66,6 +66,8 @@ TABLAS = {
     gf.TABLA: "Gine Vitae · Formularios", "tareas_pendientes": "Tareas Pendientes", "vencimientos": "Vencimientos",
     "contratos": "Contratos", "valores_alquileres": "Valores Alquileres", "mamografia": "Mamografía",
     "inversiones": "Inversiones", "inversiones_movimientos": "Inversiones · cronograma",
+    "criopreservacion": "Criopreservación", "crio_movimientos": "Criopreservación · historia",
+    "crio_tarifas": "Criopreservación · valor",
 }
 
 
@@ -335,6 +337,20 @@ def inversiones(df_i: pd.DataFrame | None, df_m: pd.DataFrame | None, hoy: pd.Ti
     return r
 
 
+def criopreservacion(df: pd.DataFrame | None, df_m: pd.DataFrame | None, df_t: pd.DataFrame | None,
+                     hoy: pd.Timestamp) -> dict[str, Any]:
+    """Mismo cálculo que el módulo Criopreservación. Sólo cantidades y montos: ningún nombre."""
+    from vitae.modulos import criopreservacion as cr
+
+    if _vacio(df):
+        return {"hay": False}
+    tarifa = cr.tarifa_vigente(df_t, hoy)
+    d = cr.preparar(df, df_m, hoy.date(), tarifa)
+    r = cr.resumen(d, df_m, hoy.date())
+    r["tarifa"] = tarifa
+    return r
+
+
 def vencimientos(df: pd.DataFrame | None, hoy: pd.Timestamp) -> dict[str, Any]:
     """Mismo cálculo que el módulo Vencimientos (documentos, habilitaciones, pólizas…)."""
     from vitae.modulos import vencimientos as vc
@@ -418,6 +434,7 @@ def calcular(dfs: dict[str, pd.DataFrame], mes: str, hoy: pd.Timestamp | None = 
     m["formularios"] = _seguro(lambda: formularios(g(gf.TABLA), mes))
     m["tareas"] = _seguro(lambda: tareas(g("tareas_pendientes"), hoy))
     m["inversiones"] = _seguro(lambda: inversiones(g("inversiones"), g("inversiones_movimientos"), hoy))
+    m["crio"] = _seguro(lambda: criopreservacion(g("criopreservacion"), g("crio_movimientos"), g("crio_tarifas"), hoy))
     m["vencimientos"] = _seguro(lambda: vencimientos(g("vencimientos"), hoy))
     m["contratos"] = _seguro(lambda: contratos(g("contratos"), g("valores_alquileres"), hoy))
     m["alquileres"] = _seguro(lambda: alquileres(g("valores_alquileres"), hoy))
@@ -462,6 +479,12 @@ def alertas(m: dict[str, Any]) -> list[dict[str, str]]:
     for mon, x in m.get("inversiones", {}).get("por_moneda", {}).items():
         if x.get("atrasado", 0) > 0.004:
             add("alta", "Intereses atrasados a inversores", _iv.dinero(x["atrasado"], mon, 0), "Inversiones")
+    cr_ = m.get("crio", {})
+    if cr_.get("vencidas"):
+        add("media", "Criopreservación: mantenimientos vencidos",
+            f"{cr_['vencidas']} crio(s)" + (f" · {pesos(cr_['deuda'], 0)}" if cr_.get("deuda") else ""), "Criopreservación")
+    if cr_.get("vencen_30"):
+        add("baja", "Criopreservación: vencen en 30 días", f"{cr_['vencen_30']} para avisar", "Criopreservación")
     from vitae.modulos.vencimientos import lista_corta
 
     v = m["vencimientos"]
@@ -726,6 +749,21 @@ def html_tarjetas(m: dict[str, Any]) -> str:
                     alerta_sub=False, clase_v="pg-mal" if mg_["resultado_mes"] < -0.5 else "")
     tarjetas.append(_tarjeta("Operación", f"{mes_txt} y próximos días", VERDE, o))
 
+    # Criopreservación (sólo cantidades)
+    cr_ = m.get("crio", {})
+    if cr_.get("hay"):
+        from vitae.modulos import criopreservacion as _cr
+
+        custodia = " · ".join(f"{v['unidades']} {_cr.unidad(t, v['unidades'])}" for t, v in cr_["por_tipo"].items())
+        c_ = _linea("En custodia", _plural(cr_["crios"], "crio", "crios"), sub_v=custodia)
+        c_ += _linea("Mantenimiento al día", str(cr_["al_dia"]),
+                     sub_v=f"{cr_['por_vencer']} vencen en 60 días", alerta_sub=bool(cr_["vencen_30"]))
+        c_ += _linea("Vencidos", str(cr_["vencidas"]),
+                     sub_v=(f"deben {pesos(cr_['deuda'], 0)}" if cr_.get("deuda") else ""), alerta_sub=bool(cr_["vencidas"]))
+        cob = " · ".join(_cr.dinero(v, mo) for mo, v in cr_.get("cobrado_mes", {}).items()) or pesos(0, 0)
+        c_ += _linea("Cobrado este mes", cob, sub_v=_plural(cr_.get("pagos_mes", 0), "pago", "pagos"), tot=True)
+        tarjetas.append(_tarjeta("Criopreservación", "Mantenimiento anual", AZUL, c_))
+
     # Inversiones
     iv_ = m.get("inversiones", {})
     if iv_.get("hay"):
@@ -783,6 +821,11 @@ def excel_resumen(m: dict[str, Any]) -> bytes:
         filas.append(("Inversiones", f"Intereses por mes ({mon})", round(x["interes_mensual"], 2)))
         filas.append(("Inversiones", f"Deuda con inversores ({mon})", round(x["deuda"], 2)))
         filas.append(("Inversiones", f"Atrasado ({mon})", round(x["atrasado"], 2)))
+    cr_ = m.get("crio", {})
+    if cr_.get("hay"):
+        filas.append(("Criopreservación", "Crios en custodia", cr_["crios"]))
+        filas.append(("Criopreservación", "Mantenimientos vencidos", cr_["vencidas"]))
+        filas.append(("Criopreservación", "Deuda de mantenimiento", round(cr_["deuda"], 2)))
     aq = m.get("alquileres", {})
     if aq.get("hay"):
         filas.append(("Alquileres", f"A cobrar ({nombre_mes(aq['mes'])})", round(aq["a_cobrar"], 2)))

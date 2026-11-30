@@ -122,6 +122,21 @@ MODULES: Dict[str, Dict[str, Any]] = {
             ("observaciones", "textarea", False),
         ],
     },
+    "Criopreservación": {
+        "table": "criopreservacion",
+        "empresa": "VMR",
+        "tipo": "criopreservacion",
+        "descripcion": "Embriones, óvulos y semen criopreservados y su mantenimiento anual (vence a los 12 meses de la "
+                       "crio y después cada año). Datos de salud con nombre y DNI: no los usa la IA.",
+        "fields": [
+            ("fecha_crio", "date", True),
+            ("tipo", "select", True, ["Embriones", "Óvulos", "Semen"]),
+            ("paciente", "text", True),
+            ("cantidad", "number", False),
+            ("obra_social", "text", False),
+            ("observaciones", "textarea", False),
+        ],
+    },
     "Caja Administración": {
         "table": "caja_administracion",
         "empresa": "VMR",
