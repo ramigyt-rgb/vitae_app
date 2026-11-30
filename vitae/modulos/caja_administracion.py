@@ -132,8 +132,9 @@ def dinero(v: float, moneda: str = "ARS") -> str:
 
 
 def nro(n: Any) -> str:
+    """Número de recibo con 5 dígitos, como la planilla de recibos (00226)."""
     try:
-        return f"{int(float(n)):04d}"
+        return f"{int(float(n)):05d}"
     except (TypeError, ValueError):
         return ""
 
@@ -216,12 +217,15 @@ def analisis_mensual(d: pd.DataFrame) -> pd.DataFrame:
 def promedios(mensual: pd.DataFrame, hoy: date | None = None) -> dict[str, float]:
     """Promedio mensual del total en pesos: de todo, de los últimos 12 y de los últimos 6 meses cerrados."""
     if mensual.empty:
-        return {"todo": 0.0, "12": 0.0, "6": 0.0, "meses": 0}
+        return {"todo": 0.0, "12": 0.0, "6": 0.0, "meses": 0, "usd_todo": 0.0, "usd_12": 0.0, "usd_6": 0.0}
     actual = str(pd.Period(hoy or date.today(), freq="M"))
     cerrados = mensual[mensual["_mes"] < actual]
     base = cerrados if len(cerrados) else mensual
+    # Los dólares sin cotización no se pasan a pesos: tienen su propio promedio (nunca se suman a los pesos)
+    usd = base["Dólares sin cotización"]
     return {"todo": float(base["Total en pesos"].mean()), "12": float(base.tail(12)["Total en pesos"].mean()),
-            "6": float(base.tail(6)["Total en pesos"].mean()), "meses": int(len(base))}
+            "6": float(base.tail(6)["Total en pesos"].mean()), "meses": int(len(base)),
+            "usd_todo": float(usd.mean()), "usd_12": float(usd.tail(12).mean()), "usd_6": float(usd.tail(6).mean())}
 
 
 # ---------------------------------------------------------------------------
@@ -436,11 +440,15 @@ _CLAVES_IMPORT = {
     "moneda": ["moneda"],
     "cotizacion": ["cotizacion", "tipo de cambio", "tc", "cambio"],
     "observaciones": ["observaciones", "obs", "nota", "notas", "comentario"],
+    "recibo": ["recibo", "n recibo", "nro recibo", "numero de recibo", "n de recibo", "nro", "numero", "comprobante"],
 }
+_COT = re.compile(r"\bcot(?:izacion|izaci[oó]n|\.)?\s*:?\s*\$?\s*(\d[\d.,]*)", re.I)
+MONEDA_COL = "__moneda"  # moneda según el formato de la celda (US$ / $), cuando el Excel lo tiene
+_FECHA_TXT = re.compile(r"^\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}-\d{1,2}-\d{1,2})")
 
 
 def detectar_columnas(df: pd.DataFrame) -> dict[str, str]:
-    cols = {c: _norm(c) for c in df.columns}
+    cols = {c: _norm(c) for c in df.columns if c != MONEDA_COL}
     out: dict[str, str] = {}
     for clave, alias in _CLAVES_IMPORT.items():
         for a in alias:
@@ -454,24 +462,131 @@ def detectar_columnas(df: pd.DataFrame) -> dict[str, str]:
     return out
 
 
+def _moneda_formato(fmt: Any) -> str:
+    f = str(fmt or "").lower()
+    if any(k in f for k in ("us$", "usd", "u$s", "[$us", "u$d", "u$")):
+        return "USD"
+    return "ARS" if "$" in f else ""
+
+
+def _hojas_crudas(contenido: bytes, nombre: str) -> dict[str, pd.DataFrame]:
+    """Valores de cada hoja (sin encabezado) y, por fila, la moneda del formato de sus importes."""
+    n = nombre.lower()
+    if n.endswith(".csv"):
+        return {"CSV": pd.read_csv(io.BytesIO(contenido), header=None, dtype=object, sep=None, engine="python")}
+    if n.endswith(".xls"):
+        return pd.read_excel(io.BytesIO(contenido), sheet_name=None, header=None, dtype=object)
+    from openpyxl import load_workbook  # xlsx y xlsm (con macros): las macros no se ejecutan ni se leen
+
+    wb = load_workbook(io.BytesIO(contenido), data_only=True, read_only=True, keep_vba=False)
+    out: dict[str, pd.DataFrame] = {}
+    for ws in wb.worksheets:
+        try:
+            ws.reset_dimensions()  # algunos archivos guardan mal el tamaño de la hoja
+        except AttributeError:
+            pass
+        filas, monedas = [], []
+        for fila in ws.iter_rows():
+            vals, mon = [], ""
+            for c in fila:
+                v = getattr(c, "value", None)
+                vals.append(v)
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    m = _moneda_formato(getattr(c, "number_format", ""))
+                    mon = "USD" if "USD" in (m, mon) else (m or mon)
+            filas.append(vals)
+            monedas.append(mon)
+        if not filas:
+            continue
+        ancho = max(len(f) for f in filas)
+        df = pd.DataFrame([f + [None] * (ancho - len(f)) for f in filas], dtype=object)
+        if any(monedas):
+            df[MONEDA_COL] = monedas
+        out[ws.title] = df
+    wb.close()
+    return out
+
+
+def _es_fecha(v: Any) -> bool:
+    return isinstance(v, (date, datetime, pd.Timestamp)) or bool(_FECHA_TXT.match(_txt(v)))
+
+
+def _es_numero(v: Any) -> bool:
+    if isinstance(v, bool):
+        return False
+    if isinstance(v, (int, float)):
+        return not pd.isna(v)
+    t = _txt(v).replace("$", "").replace(" ", "")
+    return bool(t) and bool(re.fullmatch(r"-?[\d.,]+", t)) and numero(t) != 0
+
+
+def _inferir_columnas(df: pd.DataFrame) -> list[str]:
+    """Nombres para una hoja sin encabezado, según lo que tiene cada columna: N° de recibo (enteros), fecha,
+    paciente (primer texto), importe (el número más grande), concepto (segundo texto)."""
+    tipos: dict[Any, str] = {}
+    medianas: dict[Any, float] = {}
+    for c in df.columns:
+        if c == MONEDA_COL:
+            continue
+        vals = [v for v in df[c].tolist() if _txt(v)]
+        if not vals:
+            continue
+        n = len(vals)
+        if sum(_es_fecha(v) for v in vals) / n >= 0.6:
+            tipos[c] = "fecha"
+        elif sum(_es_numero(v) for v in vals) / n >= 0.6:
+            nums = [abs(numero(v)) for v in vals if _es_numero(v)]
+            tipos[c] = "entero" if all(float(x).is_integer() and x < 1_000_000 for x in nums) else "numero"
+            medianas[c] = float(pd.Series(nums).median()) if nums else 0.0
+        else:
+            tipos[c] = "texto"
+    nombres = {c: f"Columna {j + 1}" for j, c in enumerate(df.columns)}
+    fechas = [c for c in df.columns if tipos.get(c) == "fecha"]
+    if fechas:
+        nombres[fechas[0]] = "Fecha"
+    nums = [c for c in df.columns if tipos.get(c) in ("numero", "entero")]
+    if nums:
+        imp = max(nums, key=lambda c: (tipos[c] == "numero", medianas.get(c, 0)))
+        nombres[imp] = "Importe"
+        resto = [c for c in nums if c != imp and tipos[c] == "entero"]
+        if resto:
+            nombres[resto[0]] = "Recibo"
+    textos = [c for c in df.columns if tipos.get(c) == "texto"]
+    for c, nom in zip(textos, ["Paciente", "Concepto", "Observaciones"]):
+        nombres[c] = nom
+    if MONEDA_COL in df.columns:
+        nombres[MONEDA_COL] = MONEDA_COL
+    return [nombres[c] for c in df.columns]
+
+
 def leer_excel(contenido: bytes, nombre: str = "") -> dict[str, pd.DataFrame]:
-    """Hojas del archivo (el encabezado es la primera fila que tiene «fecha» y algo de importe)."""
-    if nombre.lower().endswith(".csv"):
-        crudo = {"CSV": pd.read_csv(io.BytesIO(contenido), header=None, dtype=object, sep=None, engine="python")}
-    else:
-        crudo = pd.read_excel(io.BytesIO(contenido), sheet_name=None, header=None, dtype=object)
+    """Hojas del archivo (xlsx, xlsm, xls o csv). El encabezado es la primera fila que dice «fecha»; si la hoja no
+    tiene encabezado (como la hoja Base de la planilla de recibos), las columnas se reconocen por su contenido."""
     out = {}
-    for hoja, df in crudo.items():
+    for hoja, df in _hojas_crudas(contenido, nombre).items():
         df = df.dropna(how="all").dropna(axis=1, how="all")
         if df.empty:
             continue
-        fila_enc = 0
+        datos = [c for c in df.columns if c != MONEDA_COL]
+        if not datos:
+            continue
+        df = df[df[datos].apply(lambda c: c.map(lambda v: bool(_txt(v)))).any(axis=1)]
+        if df.empty:
+            continue
+        fila_enc = None
         for k in range(min(len(df), 15)):
-            vals = [_norm(v) for v in df.iloc[k].tolist()]
+            vals = [_norm(v) for v in df.iloc[k][datos].tolist()]
             if any(v.startswith("fecha") for v in vals):
                 fila_enc = k
                 break
-        enc = [(_txt(v) or f"Columna {j + 1}") for j, v in enumerate(df.iloc[fila_enc].tolist())]
+        if fila_enc is None and any(_es_fecha(v) for v in df.iloc[0][datos].tolist()):
+            cuerpo = df.copy()
+            cuerpo.columns = _inferir_columnas(df)
+            out[str(hoja)] = cuerpo.reset_index(drop=True)
+            continue
+        fila_enc = fila_enc or 0
+        enc = [(_txt(v) or f"Columna {j + 1}") if c != MONEDA_COL else MONEDA_COL
+               for j, (c, v) in enumerate(zip(df.columns, df.iloc[fila_enc].tolist()))]
         vistos: dict[str, int] = {}
         for j, e in enumerate(enc):
             vistos[e] = vistos.get(e, 0) + 1
@@ -483,8 +598,20 @@ def leer_excel(contenido: bytes, nombre: str = "") -> dict[str, pd.DataFrame]:
     return out
 
 
-def filas_importables(df: pd.DataFrame, mapa: dict[str, str]) -> pd.DataFrame:
-    """Las filas del Excel como ingresos (sin totales ni filas vacías)."""
+def hoja_sugerida(hojas: dict[str, pd.DataFrame]) -> str:
+    """La hoja «Base» si está; si no, la que más ingresos tiene."""
+    for h in hojas:
+        if _norm(h) == "base":
+            return h
+    return max(hojas, key=lambda h: len(filas_importables(hojas[h], detectar_columnas(hojas[h])))) if hojas else ""
+
+
+def filas_importables(df: pd.DataFrame, mapa: dict[str, str], *, umbral_usd: float = 0.0) -> pd.DataFrame:
+    """Las filas del Excel como ingresos (sin totales ni filas vacías).
+
+    La moneda sale de la columna Moneda / Importe en dólares si están; si no, del formato de la celda (US$ / $);
+    si tampoco, con ``umbral_usd`` los importes menores se toman como dólares (la planilla de recibos mezcla
+    600,00 dólares con 600.000,00 pesos en la misma columna). ``moneda_segun`` dice de dónde salió."""
     def col(k: str) -> pd.Series:
         c = mapa.get(k)
         return df[c] if c and c in df.columns else pd.Series([""] * len(df), index=df.index)
@@ -492,34 +619,56 @@ def filas_importables(df: pd.DataFrame, mapa: dict[str, str]) -> pd.DataFrame:
     f = col("fecha").map(fecha)
     imp = col("importe").map(numero)
     usd = col("usd").map(numero)
-    mon = col("moneda").map(lambda v: "USD" if _norm(v) in {"usd", "us", "dolar", "dolares", "u s"} else "")
+    mon = col("moneda").map(lambda v: "USD" if _norm(v) in {"usd", "us", "dolar", "dolares", "u s"} else
+                            "ARS" if _txt(v) else "")
+    fmt = df[MONEDA_COL] if MONEDA_COL in df.columns else pd.Series([""] * len(df), index=df.index)
+    rec = col("recibo").map(lambda v: str(int(numero(v))) if _es_numero(v) and numero(v) > 0 else "")
     filas = []
     for k in df.index:
         pac, con = _txt(col("paciente")[k]), _txt(col("concepto")[k])
         if _norm(pac).startswith("total") or _norm(con).startswith("total"):
             continue
-        base = {"fecha": f[k], "paciente": pac.upper(), "dni": _txt(col("dni")[k]), "concepto": con,
-                "cotizacion": numero(col("cotizacion")[k]), "observaciones": _txt(col("observaciones")[k])}
-        if mon[k] == "USD" and imp[k] > 0:
-            filas.append({**base, "moneda": "USD", "importe": imp[k]})
-        else:
-            if imp[k] > 0:
-                filas.append({**base, "moneda": "ARS", "importe": imp[k]})
-            if usd[k] > 0:
-                filas.append({**base, "moneda": "USD", "importe": usd[k]})
-    out = pd.DataFrame(filas, columns=["fecha", "paciente", "dni", "concepto", "moneda", "importe", "cotizacion",
-                                       "observaciones"])
+        cot = numero(col("cotizacion")[k])
+        if cot <= 0:  # la planilla a veces anota la cotización en el concepto: «( COT 1571 - 600 USD)»
+            mc = _COT.search(con)
+            cot = numero(mc[1]) if mc else 0.0
+        base = {"fecha": f[k], "recibo": rec[k], "paciente": pac.upper(), "dni": _txt(col("dni")[k]), "concepto": con,
+                "cotizacion": cot, "observaciones": _txt(col("observaciones")[k])}
+        if mon[k] and imp[k] > 0:
+            filas.append({**base, "moneda": mon[k], "importe": imp[k], "moneda_segun": "Columna moneda"})
+            continue
+        if imp[k] > 0:
+            if _txt(fmt[k]) in ("USD", "ARS"):
+                m, segun = _txt(fmt[k]), "Formato de la celda"
+            elif umbral_usd and imp[k] < umbral_usd:
+                m, segun = "USD", "Importe chico"
+            else:
+                m, segun = "ARS", ""
+            filas.append({**base, "moneda": m, "importe": imp[k], "moneda_segun": segun})
+        if usd[k] > 0:
+            filas.append({**base, "moneda": "USD", "importe": usd[k], "moneda_segun": "Columna dólares"})
+    out = pd.DataFrame(filas, columns=["fecha", "recibo", "paciente", "dni", "concepto", "moneda", "importe",
+                                       "cotizacion", "observaciones", "moneda_segun"])
     return out[out["fecha"].notna()].reset_index(drop=True)
 
 
-def renumerar(x: pd.DataFrame) -> pd.DataFrame:
-    """Recibos correlativos por fecha (y orden de carga) para todos los ingresos."""
+def renumerar(x: pd.DataFrame, fijos: set[str] | None = None) -> pd.DataFrame:
+    """Recibos correlativos por fecha (y orden de carga).
+
+    Con ``fijos`` (ingresos que traen su número de la planilla de recibos) esos números se respetan y los demás
+    ingresos siguen después del último."""
     x = x.copy()
     ing = x[x["tipo"] == INGRESO].copy()
     ing["_f"] = ing["fecha"].map(fecha)
     ing["_o"] = range(len(ing))
     ing = ing.sort_values(["_f", "creado_el", "_o"], kind="mergesort", na_position="last")
-    for n, i in enumerate(ing.index, start=1):
+    fijos = fijos or set()
+    usados = [int(numero(n)) for n in ing.loc[ing["id"].isin(fijos), "numero_recibo"] if numero(n) > 0]
+    n = max(usados) if usados else 0
+    for i in ing.index:
+        if x.at[i, "id"] in fijos and numero(x.at[i, "numero_recibo"]) > 0:
+            continue
+        n += 1
         x.at[i, "numero_recibo"] = str(n)
     return x
 
@@ -530,18 +679,24 @@ def importar(raw: pd.DataFrame | None, hist: pd.DataFrame | None, filas: pd.Data
     if reemplazar_historico:
         x = x[~x["historico"].map(_si)].reset_index(drop=True)
     nuevas = []
+    fijos: set[str] = set()
     for _, r in filas.iterrows():
-        nuevas.append({**{c: "" for c in x.columns}, "id": f"CA-{uuid.uuid4().hex[:10].upper()}", "fecha": _iso(r["fecha"]),
+        id_ = f"CA-{uuid.uuid4().hex[:10].upper()}"
+        rec = _txt(r.get("recibo")) if "recibo" in filas.columns else ""
+        if rec:
+            fijos.add(id_)
+        nuevas.append({**{c: "" for c in x.columns}, "id": id_, "numero_recibo": rec, "fecha": _iso(r["fecha"]),
                        "tipo": INGRESO, "paciente": _txt(r["paciente"]), "dni": _txt(r["dni"]),
                        "concepto": _txt(r["concepto"]), "moneda": r["moneda"], "importe": f"{float(r['importe']):.2f}",
                        "cotizacion": f"{float(r['cotizacion']):.2f}" if float(r["cotizacion"] or 0) > 0 else "",
                        "observaciones": _txt(r["observaciones"]), "historico": "true" if historico else "",
                        "estado": ACTIVO, "creado_por": usuario, "creado_el": _ahora()})
     x = pd.concat([x, pd.DataFrame(nuevas, columns=x.columns)], ignore_index=True)
-    x = renumerar(x)
+    x = renumerar(x, fijos)
+    detalle = ("con sus números de recibo; los cargados en la app siguen después del último" if fijos
+               else "recibos renumerados por fecha")
     h = _con_historial(hist, [_hist(usuario, {"id": "", "numero_recibo": ""}, "Importación", "",
-                                    "", f"{len(nuevas)} ingresos {'históricos ' if historico else ''}desde Excel; "
-                                        "recibos renumerados por fecha")])
+                                    "", f"{len(nuevas)} ingresos {'históricos ' if historico else ''}desde Excel; {detalle}")])
     return x, h, len(nuevas)
 
 
@@ -918,29 +1073,45 @@ def _render_analisis(st: Any, d: pd.DataFrame, hoy: date) -> None:
         st.info("Todavía no hay ingresos para analizar.")
         return
     p = promedios(m, hoy)
-    _kpis(st, [("Promedio mensual", dinero(p["todo"]), f"{p['meses']} meses cerrados"),
-               ("Últimos 12 meses", dinero(p["12"]), "promedio por mes"),
-               ("Últimos 6 meses", dinero(p["6"]), "promedio por mes"),
+    hay_usd = bool((m["Dólares sin cotización"] > 0).any())
+
+    def _mas_usd(k: str) -> str:
+        return f" + {dinero(p[k], 'USD')}" if hay_usd and p[k] else ""
+
+    _kpis(st, [("Promedio mensual", dinero(p["todo"]) + _mas_usd("usd_todo"), f"{p['meses']} meses cerrados"),
+               ("Últimos 12 meses", dinero(p["12"]) + _mas_usd("usd_12"), "promedio por mes"),
+               ("Últimos 6 meses", dinero(p["6"]) + _mas_usd("usd_6"), "promedio por mes"),
                ("Mejor mes", dinero(m["Total en pesos"].max()), nombre_mes_es(m.loc[m["Total en pesos"].idxmax(), "_mes"]))])
-    st.bar_chart(pd.DataFrame({"Total en pesos": m["Total en pesos"].values},
-                              index=pd.DatetimeIndex([pd.Period(x, freq="M").to_timestamp() for x in m["_mes"]], name="Mes")),
-                 height=260)
+    eje = pd.DatetimeIndex([pd.Period(x, freq="M").to_timestamp() for x in m["_mes"]], name="Mes")
+    if hay_usd:
+        c1, c2 = st.columns(2)
+        c1.markdown("##### Pesos")
+        c1.bar_chart(pd.DataFrame({"Pesos": m["Total en pesos"].values}, index=eje), height=240)
+        c2.markdown("##### Dólares")
+        c2.bar_chart(pd.DataFrame({"Dólares": m["Dólares sin cotización"].values}, index=eje), height=240,
+                     color="#2e7d32")
+    else:
+        st.bar_chart(pd.DataFrame({"Total en pesos": m["Total en pesos"].values}, index=eje), height=260)
     vista = m.drop(columns=["_mes"]).iloc[::-1].copy()
     vista["Mes"] = vista["Mes"].map(nombre_mes_es)
     cfg = {c: st.column_config.NumberColumn(c, format="$ %.2f") for c in ("Pesos", "Dólares en pesos", "Total en pesos")}
     cfg["Dólares"] = st.column_config.NumberColumn("Dólares", format="US$ %.2f")
     cfg["Dólares sin cotización"] = st.column_config.NumberColumn("Dólares sin cotización", format="US$ %.2f")
     st.dataframe(vista, hide_index=True, use_container_width=True, column_config=cfg)
-    if (m["Dólares sin cotización"] > 0).any():
-        st.caption("Hay ingresos en dólares sin cotización: no se suman al total en pesos.")
     ing = d[(d["tipo"] == INGRESO) & d["_activo"]]
     if len(ing):
-        por = (ing.assign(c=ing["concepto"].map(lambda t: _txt(t).upper() or "SIN CONCEPTO"))
-               .groupby("c").agg(Recibos=("id", "count"), Pesos=("_en_pesos", "sum")).sort_values("Pesos", ascending=False)
-               .head(15).reset_index().rename(columns={"c": "Concepto"}))
+        sin_cot = (ing["moneda"] == "USD") & (ing["_cotizacion"] <= 0)
+        por = (ing.assign(c=ing["concepto"].map(lambda t: _txt(t).upper() or "SIN CONCEPTO"),
+                          p=ing["_en_pesos"].where(~sin_cot, 0.0), u=ing["_importe"].where(sin_cot, 0.0))
+               .groupby("c").agg(Recibos=("id", "count"), Pesos=("p", "sum"), Dolares=("u", "sum"))
+               .sort_values(["Pesos", "Dolares"], ascending=False).head(15).reset_index()
+               .rename(columns={"c": "Concepto", "Dolares": "Dólares"}))
+        if not hay_usd:
+            por = por.drop(columns=["Dólares"])
         st.markdown("##### Por concepto")
         st.dataframe(por, hide_index=True, use_container_width=True,
-                     column_config={"Pesos": st.column_config.NumberColumn("En pesos", format="$ %.2f")})
+                     column_config={"Pesos": st.column_config.NumberColumn("Pesos", format="$ %.2f"),
+                                    "Dólares": st.column_config.NumberColumn("Dólares", format="US$ %.2f")})
 
 
 def _render_historial(st: Any, leer: Callable[[str], pd.DataFrame]) -> None:
@@ -962,7 +1133,7 @@ def _render_historial(st: Any, leer: Callable[[str], pd.DataFrame]) -> None:
 
 
 def _render_importar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
-    arch = st.file_uploader("Excel de ingresos", type=["xlsx", "xls", "csv"], key="ca_imp_arch")
+    arch = st.file_uploader("Excel de ingresos", type=["xlsm", "xlsx", "xls", "csv"], key="ca_imp_arch")
     if arch is None:
         return
     try:
@@ -973,31 +1144,62 @@ def _render_importar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     if not hojas:
         st.warning("El archivo está vacío.")
         return
-    hoja = st.selectbox("Hoja", list(hojas), key="ca_imp_hoja") if len(hojas) > 1 else next(iter(hojas))
+    nombres = list(hojas)
+    sug = hoja_sugerida(hojas)
+    hoja = st.selectbox("Hoja", nombres, index=nombres.index(sug) if sug in nombres else 0,
+                        key=f"ca_imp_hoja_{arch.name}") if len(hojas) > 1 else nombres[0]
     df = hojas[hoja]
     auto = detectar_columnas(df)
-    opciones = ["—"] + list(df.columns)
-    etiquetas = {"fecha": "Fecha", "paciente": "Paciente", "dni": "DNI", "concepto": "Concepto", "importe": "Importe (pesos)",
-                 "usd": "Importe en dólares", "moneda": "Moneda", "cotizacion": "Cotización", "observaciones": "Observaciones"}
-    cols = st.columns(3)
+    opciones = ["—"] + [c for c in df.columns if c != MONEDA_COL]
+    etiquetas = {"recibo": "N° de recibo", "fecha": "Fecha", "paciente": "Paciente", "importe": "Importe",
+                 "concepto": "Concepto", "dni": "DNI", "usd": "Importe en dólares", "moneda": "Moneda",
+                 "cotizacion": "Cotización", "observaciones": "Observaciones"}
+    cols = st.columns(5)
     mapa = {}
     for j, (clave, etq) in enumerate(etiquetas.items()):
-        v = cols[j % 3].selectbox(etq, opciones, index=opciones.index(auto[clave]) if clave in auto else 0,
-                                  key=f"ca_imp_{clave}")
+        v = cols[j % 5].selectbox(etq, opciones, index=opciones.index(auto[clave]) if auto.get(clave) in opciones else 0,
+                                  key=f"ca_imp_{clave}_{hoja}")
         if v != "—":
             mapa[clave] = v
-    filas = filas_importables(df, mapa)
+    umbral = 0.0
+    sin_moneda = "moneda" not in mapa and "usd" not in mapa
+    if sin_moneda:
+        umbral = float(st.number_input("Importes menores a esto son dólares", min_value=0.0, value=10000.0,
+                                       step=1000.0, format="%.0f", key="ca_imp_umbral"))
+    filas = filas_importables(df, mapa, umbral_usd=umbral)
     if filas.empty:
         st.warning("No encontré ingresos con fecha e importe. Revisá las columnas elegidas.")
         return
     ars, usd = filas[filas["moneda"] == "ARS"], filas[filas["moneda"] == "USD"]
-    st.caption(f"{len(filas)} ingresos · {filas['fecha'].min():%d/%m/%Y} a {filas['fecha'].max():%d/%m/%Y} · "
-               f"{dinero(ars['importe'].sum())}" + (f" · {dinero(usd['importe'].sum(), 'USD')}" if len(usd) else ""))
-    st.dataframe(filas.assign(fecha=filas["fecha"].dt.strftime("%d/%m/%Y")).head(200), hide_index=True,
-                 use_container_width=True)
+    recs = sorted(int(r) for r in filas["recibo"] if r)
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Ingresos", len(filas))
+    c2.metric("Fechas", f"{filas['fecha'].min():%d/%m/%y} a {filas['fecha'].max():%d/%m/%y}")
+    c3.metric("Pesos", dinero(ars["importe"].sum()))
+    c4.metric("Dólares", dinero(usd["importe"].sum(), "USD"))
+    if recs:
+        rep = sorted({r for r in recs if recs.count(r) > 1})
+        st.caption(f"Recibos {nro(recs[0])} a {nro(recs[-1])} · el próximo en la app será {nro(recs[-1] + 1)}"
+                   + (f" · repetidos: {', '.join(nro(r) for r in rep[:10])}" if rep else ""))
+    chicos = int((filas["moneda_segun"] == "Importe chico").sum())
+    if chicos:
+        st.warning(f"{chicos} importes quedaron en dólares por ser menores a {dinero(umbral)}. Revisá la columna "
+                   "Moneda antes de importar.")
+    vista = filas.assign(fecha=filas["fecha"].dt.strftime("%d/%m/%Y"),
+                         recibo=[nro(r) if r else "" for r in filas["recibo"]])
+    cc = st.column_config
+    ed = st.data_editor(
+        vista[["recibo", "fecha", "paciente", "concepto", "moneda", "importe", "moneda_segun"]],
+        key=f"ca_imp_ed_{hoja}_{umbral}", hide_index=True, use_container_width=True, num_rows="fixed",
+        disabled=["recibo", "fecha", "paciente", "concepto", "importe", "moneda_segun"],
+        column_config={"recibo": "Recibo", "fecha": "Fecha", "paciente": "Paciente", "concepto": "Concepto",
+                       "moneda": cc.SelectboxColumn("Moneda", options=MONEDAS, required=True),
+                       "importe": cc.NumberColumn("Importe", format="%.2f"), "moneda_segun": "Moneda según"})
+    filas = filas.assign(moneda=list(ed["moneda"]))
     historico = st.checkbox("Es histórico (sólo para el análisis, no suma al saldo)", value=True, key="ca_imp_hist")
     if st.button(f"Importar {len(filas)} ingresos", type="primary", key="ca_imp_ok", icon=":material/upload:"):
         x, h, n = importar(ctx["leer"](TABLA), ctx["leer"](TABLA_HISTORIAL), filas, usuario=ctx["usuario"],
                            historico=historico)
         _guardar_todo(st, ctx, [(TABLA, x), (TABLA_HISTORIAL, h)],
-                      f"Importados {n} ingresos. Los recibos quedaron numerados por fecha.")
+                      f"Importados {n} ingresos" + (" con sus números de recibo." if recs else
+                                                    ". Los recibos quedaron numerados por fecha."))
