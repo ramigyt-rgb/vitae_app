@@ -5,7 +5,11 @@
 import re
 import unicodedata
 
-import streamlit as st
+from vitae.core import fecha as _fecha
+
+_fecha.instalar()  # toda la app en hora argentina (el servidor corre en UTC)
+
+import streamlit as st  # noqa: E402
 
 from vitae.core.config import LOGO_PATH
 from vitae.core.movil import instalar_ajustes_moviles
@@ -30,6 +34,7 @@ from vitae.vistas import (
     render_pacientes_pagina,
     render_facturacion_medicos_pagina,
     require_vitae_login,
+    corte_automatico_deuda_total,
     _auth_can_access,
     _auth_ve_pacientes,
     _auth_ve_facturacion_medicos,
@@ -143,6 +148,7 @@ def _armar_menu() -> dict[str, list]:
 def main() -> None:
     # LOGIN GLOBAL: nada de la aplicación se construye antes de autenticar.
     require_vitae_login()
+    corte_automatico_deuda_total()  # fin de mes: corte de Deuda total con los datos de los módulos
 
     logo = logo_data_uri()
     if logo:

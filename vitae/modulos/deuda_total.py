@@ -34,7 +34,7 @@ COLOR_GRUPO = {"ARCA": "#8C2853", "DGR": "#B5306B", "Sindicatos": "#C58A32", "Mu
                "Honorarios": "#6E8F3A", "Otros": "#8A7F85"}
 CONTROL = "CONTROL"
 COLUMNAS = ["id", "corte", "fecha_corte", "empresa", "grupo", "concepto", "moneda", "importe", "nota", "orden",
-            "creado_el"]
+            "creado_el", "origen", "modo"]
 _TITULOS_EMPRESA = {"medicina reproductiva": "VMR", "medical": "VM"}
 _ENCABEZADOS_GRUPO = {"arca": "ARCA", "afip": "ARCA", "dgr": "DGR", "rentas": "DGR", "sindicatos": "Sindicatos",
                       "municipalidad": "Municipalidad"}
@@ -376,13 +376,20 @@ def resumen(d: pd.DataFrame) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Cambios
 # ---------------------------------------------------------------------------
-def guardar_corte(raw: pd.DataFrame | None, corte: str, filas: pd.DataFrame, *, fecha_corte: Any = None) -> pd.DataFrame:
-    """Reemplaza el corte con las filas dadas (Empresa, Grupo, Concepto, Moneda, Importe, Nota). Conserva los totales
-    de control que tuviera."""
+def guardar_corte(raw: pd.DataFrame | None, corte: str, filas: pd.DataFrame, *, fecha_corte: Any = None,
+                  modo: str = "manual", ahora: datetime | None = None) -> pd.DataFrame:
+    """Reemplaza el corte con las filas dadas (Empresa, Grupo, Concepto, Moneda, Importe, Nota, Origen). Conserva los
+    totales de control que tuviera. ``modo`` = auto (corte automático de fin de mes, se puede actualizar solo) o
+    manual (alguien lo guardó: no se toca más)."""
+    from vitae.core import fecha as fx
+
     x = normalizar(raw)
     ctl = x[(x["corte"] == corte) & (x["grupo"] == CONTROL)]
+    previa = x[(x["corte"] == corte) & (x["grupo"] != CONTROL)]
     x = x[x["corte"] != corte]
-    ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    ahora = (ahora or fx.ahora()).strftime("%Y-%m-%d %H:%M:%S")
+    if not fecha_corte and len(previa):
+        fecha_corte = next((f for f in previa["fecha_corte"] if f), None)
     nuevas = []
     for k, (_, r) in enumerate(filas.iterrows()):
         concepto = _txt(r.get("Concepto"))
@@ -395,7 +402,8 @@ def guardar_corte(raw: pd.DataFrame | None, corte: str, filas: pd.DataFrame, *, 
                        "empresa": _txt(r.get("Empresa")) if _txt(r.get("Empresa")) in EMPRESAS else "VMR",
                        "grupo": _txt(r.get("Grupo")) if _txt(r.get("Grupo")) in GRUPOS else grupo_de(concepto),
                        "concepto": concepto.upper(), "moneda": mon, "importe": f"{imp:.2f}" if imp else "",
-                       "nota": _txt(r.get("Nota")), "orden": str(k), "creado_el": ahora})
+                       "nota": _txt(r.get("Nota")), "orden": str(k), "creado_el": ahora,
+                       "origen": _txt(r.get("Origen")) or "Manual", "modo": modo})
     out = pd.concat([x, ctl, pd.DataFrame(nuevas, columns=x.columns)], ignore_index=True)
     return out.sort_values(["corte", "orden"], key=lambda s: s.map(numero) if s.name == "orden" else s,
                            kind="mergesort").reset_index(drop=True)
@@ -408,13 +416,14 @@ def borrar_corte(raw: pd.DataFrame | None, corte: str) -> pd.DataFrame:
 
 def filas_editor(d: pd.DataFrame, corte: str | None) -> pd.DataFrame:
     """Las filas de un corte para editar (o del último, para armar uno nuevo)."""
-    cols = ["Empresa", "Grupo", "Concepto", "Moneda", "Importe", "Nota"]
+    cols = ["Empresa", "Grupo", "Concepto", "Moneda", "Importe", "Nota", "Origen"]
     if not corte:
         return pd.DataFrame(columns=cols)
     x = deuda(d)
     x = x[x["corte"] == corte].sort_values("_orden", kind="mergesort")
     return pd.DataFrame({"Empresa": x["empresa"], "Grupo": x["grupo"], "Concepto": x["concepto"], "Moneda": x["moneda"],
-                         "Importe": x["_importe"], "Nota": x["nota"]}).reset_index(drop=True)
+                         "Importe": x["_importe"], "Nota": x["nota"],
+                         "Origen": [o or "Manual" for o in x["origen"]]}).reset_index(drop=True)
 
 
 # ---------------------------------------------------------------------------
@@ -552,14 +561,16 @@ def importar(raw: pd.DataFrame | None, leidas: pd.DataFrame, *, reemplazar: bool
     if not reemplazar:
         cs = [c for c in cs if c not in set(x["corte"])]
     x = x[~x["corte"].isin(cs)]
-    ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    from vitae.core import fecha as fx
+
+    ahora = fx.sello()
     nuevas = leidas[leidas["corte"].isin(cs)].copy()
     nuevas = pd.DataFrame({"id": [f"DT-{uuid.uuid4().hex[:10].upper()}" for _ in range(len(nuevas))],
                            "corte": nuevas["corte"].values, "fecha_corte": "", "empresa": nuevas["empresa"].values,
                            "grupo": nuevas["grupo"].values, "concepto": nuevas["concepto"].values,
                            "moneda": nuevas["moneda"].values, "importe": [f"{v:.2f}" if v else "" for v in nuevas["importe"]],
                            "nota": nuevas["nota"].values, "orden": [str(int(o)) for o in nuevas["orden"]],
-                           "creado_el": ahora})
+                           "creado_el": ahora, "origen": "Planilla", "modo": "manual"})
     return pd.concat([x, nuevas[x.columns.intersection(nuevas.columns)]], ignore_index=True), cs
 
 
@@ -738,14 +749,17 @@ def html_corte(d: pd.DataFrame, corte: str) -> str:
 
 
 def render(st: Any, *, leer: Callable[[], pd.DataFrame], guardar: Callable[[pd.DataFrame], Any],
-           leer_anterior: Callable[[], pd.DataFrame | None] | None = None, hoy: date | None = None) -> None:
-    hoy = hoy or date.today()
+           leer_anterior: Callable[[], pd.DataFrame | None] | None = None, hoy: date | None = None,
+           armar: Callable[[str], tuple[pd.DataFrame, list[dict[str, str]]]] | None = None) -> None:
+    from vitae.core import fecha as fx
+
+    hoy = hoy or fx.hoy()
     st.markdown(_CSS, unsafe_allow_html=True)
     aviso = st.session_state.pop("dt2_aviso", None)
     if aviso:
         st.success(aviso)
     d = preparar(leer())
-    ctx = {"leer": leer, "guardar": guardar, "hoy": hoy, "leer_anterior": leer_anterior}
+    ctx = {"leer": leer, "guardar": guardar, "hoy": hoy, "leer_anterior": leer_anterior, "armar": armar}
     secciones = ["Resumen", "Planilla", "Evolución", "Análisis", "Nuevo corte", "Editar corte", "Importar"]
     sec = st.segmented_control("Sección", secciones, default="Resumen", key="dt2_sec", label_visibility="collapsed") or "Resumen"
     if d.empty and sec not in ("Nuevo corte", "Importar"):
@@ -775,10 +789,32 @@ def _barra(st: Any, g: pd.DataFrame) -> None:
         for n, p, v in zip(g["Grupo"], g["%"], g["Importe"])) + "</div>", unsafe_allow_html=True)
 
 
+def _estado_corte(st: Any, d: pd.DataFrame, corte: str) -> None:
+    """Advertencias del corte: conceptos que no están en ningún módulo y si lo armó la app sola."""
+    x = deuda(d)
+    x = x[x["corte"] == corte]
+    falt = x[x["origen"] == "Corte anterior"]
+    if len(falt):
+        st.warning(f"Falta información en el corte de {nombre_corte_largo(corte)}: "
+                   + " · ".join(f"{e} {c} ({dinero(v, m, 0)}, importe del corte anterior)"
+                                for e, c, v, m in zip(falt["empresa"], falt["concepto"], falt["_importe"], falt["moneda"]))
+                   + ". Cargalo en su módulo o corregilo en «Editar corte».", icon=":material/warning:")
+    if len(x) and (x["modo"] == "auto").all():
+        cuando = pd.to_datetime(x["creado_el"], errors="coerce").max()
+        st.info(f"Corte automático de fin de mes, armado con los módulos"
+                + (f" el {cuando:%d/%m/%Y a las %H:%M}" if pd.notna(cuando) else "") + ".", icon=":material/schedule:")
+
+
+def _avisos(st: Any, avisos: list[dict[str, str]]) -> None:
+    for a in avisos:
+        getattr(st, a.get("nivel", "info"), st.info)(a["texto"])
+
+
 def _resumen(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     r = resumen(d)
     tnd = r["tendencia"]
     var = r["var_ars"]
+    _estado_corte(st, d, r["corte"])
     _kpis(st, [
         (f"Deuda total · {nombre_corte_largo(r['corte'])}", dinero(r["ars"], "ARS", 0),
          (f"+ {dinero(r['usd'], 'USD', 0)}" if r["usd"] else "sin deuda en dólares"), ""),
@@ -940,13 +976,31 @@ def _analisis(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
 
 def _editor(st: Any, base: pd.DataFrame, key: str) -> pd.DataFrame:
     cc = st.column_config
+    if "Origen" not in base.columns:
+        base = base.assign(Origen="Manual")
     return st.data_editor(base, key=key, num_rows="dynamic", hide_index=True, use_container_width=True,
                           column_config={"Empresa": cc.SelectboxColumn("Empresa", options=list(EMPRESAS), required=True),
                                          "Grupo": cc.SelectboxColumn("Grupo", options=GRUPOS),
                                          "Concepto": cc.TextColumn("Concepto", required=True),
                                          "Moneda": cc.SelectboxColumn("Moneda", options=["ARS", "USD"]),
                                          "Importe": cc.NumberColumn("Importe", format="%.2f", min_value=0.0),
-                                         "Nota": cc.TextColumn("Nota")})
+                                         "Nota": cc.TextColumn("Nota"),
+                                         "Origen": cc.TextColumn("De dónde sale", disabled=True)})
+
+
+def _de_modulos(st: Any, ctx: dict[str, Any], corte: str, key: str, refrescar: bool = False
+                ) -> tuple[pd.DataFrame, list[dict[str, str]]]:
+    """El corte armado con los módulos (se guarda en la sesión para no releer todo en cada clic)."""
+    k = f"{key}_{corte}"
+    if refrescar or k not in st.session_state:
+        try:
+            st.session_state[k] = ctx["armar"](corte)
+        except Exception as exc:
+            st.session_state[k] = (pd.DataFrame(), [{"nivel": "error", "texto": f"No pude leer los módulos ({type(exc).__name__})."}])
+    return st.session_state[k]
+
+
+_MODULOS = "Datos de los módulos"
 
 
 def _nuevo(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
@@ -955,14 +1009,24 @@ def _nuevo(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     c1, c2 = st.columns(2)
     fecha_c = c1.date_input("Fecha del corte", value=hoy, format="DD/MM/YYYY", key="dt2_n_f")
     corte = str(pd.Timestamp(fecha_c).to_period("M"))
-    base_c = c2.selectbox("Partir de", ["(vacío)"] + cs[::-1], key="dt2_n_base",
-                          format_func=lambda c: c if c == "(vacío)" else f"Corte {nombre_corte_largo(c)}")
+    opciones = ([_MODULOS] if ctx.get("armar") else []) + ["(vacío)"] + cs[::-1]
+    base_c = c2.selectbox("Partir de", opciones, key="dt2_n_base",
+                          format_func=lambda c: c if c in (_MODULOS, "(vacío)") else f"Corte {nombre_corte_largo(c)}")
     if corte in cs:
         st.warning(f"Ya hay un corte de {nombre_corte_largo(corte)}: si guardás, se reemplaza.")
-    base = filas_editor(d, None if base_c == "(vacío)" else base_c)
-    st.caption("Mismos conceptos del corte elegido: actualizá los importes, sumá o sacá filas.")
-    ed = _editor(st, base, f"dt2_n_ed_{base_c}")
+    if base_c == _MODULOS:
+        refrescar = st.button("Volver a leer los módulos", key="dt2_n_ref", icon=":material/refresh:")
+        base, avisos = _de_modulos(st, ctx, corte, "dt2_n_mod", refrescar)
+        _avisos(st, avisos)
+    else:
+        base = filas_editor(d, None if base_c == "(vacío)" else base_c)
+    ed = _editor(st, base, f"dt2_n_ed_{base_c}_{corte}")
+    if len(ed):
+        st.markdown(f"**Total:** {dinero(float(ed.loc[ed['Moneda'] != 'USD', 'Importe'].fillna(0).sum()), 'ARS')}"
+                    + (f" + {dinero(float(ed.loc[ed['Moneda'] == 'USD', 'Importe'].fillna(0).sum()), 'USD')}"
+                       if (ed["Moneda"] == "USD").any() else ""))
     if st.button("Guardar corte", type="primary", key="dt2_n_ok", icon=":material/save:"):
+        st.session_state.pop(f"dt2_n_mod_{corte}", None)
         _guardar(st, ctx, guardar_corte(ctx["leer"](), corte, ed, fecha_corte=fecha_c),
                  f"Corte de {nombre_corte_largo(corte)} guardado.")
 
@@ -970,9 +1034,26 @@ def _nuevo(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
 def _editar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     cs = cortes(d)
     corte = st.selectbox("Corte", cs[::-1], key="dt2_e_c", format_func=nombre_corte_largo)
-    ed = _editor(st, filas_editor(d, corte), f"dt2_e_ed_{corte}")
+    _estado_corte(st, d, corte)
+    clave_mod = f"dt2_e_mod_{corte}"
+    if ctx.get("armar"):
+        c1, c2 = st.columns(2)
+        if c1.button("Actualizar con los datos de los módulos", key="dt2_e_traer", icon=":material/sync:",
+                     use_container_width=True):
+            _de_modulos(st, ctx, corte, "dt2_e_mod", refrescar=True)
+        if clave_mod in st.session_state and c2.button("Descartar y volver a lo guardado", key="dt2_e_desc",
+                                                       use_container_width=True):
+            st.session_state.pop(clave_mod, None)
+    if clave_mod in st.session_state:
+        base, avisos = st.session_state[clave_mod]
+        _avisos(st, avisos)
+        key_ed = f"dt2_e_ed_{corte}_mod"
+    else:
+        base, key_ed = filas_editor(d, corte), f"dt2_e_ed_{corte}"
+    ed = _editor(st, base, key_ed)
     c1, c2 = st.columns(2)
     if c1.button("Guardar cambios", type="primary", key="dt2_e_ok", use_container_width=True):
+        st.session_state.pop(clave_mod, None)
         _guardar(st, ctx, guardar_corte(ctx["leer"](), corte, ed), "Corte actualizado.")
     with c2.popover("Borrar este corte", use_container_width=True, icon=":material/delete:"):
         st.caption(f"Se borra el corte de {nombre_corte_largo(corte)} completo.")

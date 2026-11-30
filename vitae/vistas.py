@@ -4212,6 +4212,43 @@ def render_dashboard() -> None:
     )
 
 
+def _deuda_total_armar(corte: str):
+    """El corte de Deuda total armado con lo que dicen los módulos (Deudas impositivas, Planes, Cuenta
+    corriente, Honorarios, Pagos pendientes, Gastos comunes)."""
+    from vitae.core import fecha as _fx
+    from vitae.modulos import deuda_total as _dtm
+    from vitae.modulos import deuda_total_fuentes as _dtf
+
+    dfs: dict[str, pd.DataFrame] = {}
+    for tabla in _dtf.TABLAS_FUENTE:
+        try:
+            dfs[tabla] = get_df(tabla)
+        except Exception:
+            dfs[tabla] = pd.DataFrame()
+    try:
+        cortes_df = get_df("deuda_total_cortes")
+    except Exception:
+        cortes_df = pd.DataFrame()
+    return _dtf.armar_corte(_dtm.preparar(cortes_df), dfs, corte, hoy=_fx.hoy(), hon_preparar=_hon_preparar)
+
+
+def corte_automatico_deuda_total() -> None:
+    """Corte de Deuda total de fin de mes, solo (una vez por sesión; nunca frena la app)."""
+    if st.session_state.get("_dt_auto_revisado"):
+        return
+    st.session_state["_dt_auto_revisado"] = True
+    try:
+        from vitae.core import fecha as _fx
+        from vitae.modulos import deuda_total_fuentes as _dtf
+
+        nuevo, _msg = _dtf.corte_automatico(get_df("deuda_total_cortes"), _deuda_total_armar, _fx.ahora())
+        if nuevo is not None:
+            with _permisos_fn.sistema():  # lo hace la app, no el usuario
+                sync_df_to_sheet("deuda_total_cortes", nuevo)
+    except Exception as exc:  # pragma: no cover - sin conexión o datos raros: se reintenta en otra sesión
+        print(f"[deuda_total] corte automático: {type(exc).__name__}: {exc}")
+
+
 def _facturacion_hoy_argentina() -> pd.Timestamp:
     """Fecha operativa de Argentina para Facturación VM/VMR."""
     try:
@@ -21536,7 +21573,7 @@ def render_facturacion_pro(
         try:
             _dtm.render(st, leer=lambda: get_df("deuda_total_cortes"),
                         guardar=lambda df_nuevo: sync_df_to_sheet("deuda_total_cortes", df_nuevo),
-                        leer_anterior=_deuda_anterior)
+                        leer_anterior=_deuda_anterior, armar=_deuda_total_armar)
         except Exception as exc:
             if type(exc).__name__ in {"RerunException", "StopException"}:
                 raise
