@@ -22,7 +22,7 @@ from vitae.ia.acciones import (_escribir_fecha, _escribir_importe, _escribir_mes
 MAX_FILAS = 100            # una sola acción no toca más de esto
 _PROHIBIDAS = {"usuarios_vitae", "luz_memoria", "luz_chat", "ia_conocimiento", "pacientes", "pacientes_accesos",
                "mamografia", "fm_facturas", "fm_pagos", "fm_profesionales",
-               "criopreservacion", "crio_movimientos", "crio_tarifas", "crio_mensajes"}
+               "criopreservacion", "crio_movimientos", "crio_tarifas", "crio_mensajes", "crio_protocolo"}
 # Farmacia: Luz carga y edita sólo cuando lo pide rchar (con sus propias herramientas: vitae/ia/experta_farmacia.py).
 _SOLO_RCHAR = {"farmacia", "farmacia_movimientos"}
 TIPOS = ("datos_alta", "datos_cambio", "datos_baja")

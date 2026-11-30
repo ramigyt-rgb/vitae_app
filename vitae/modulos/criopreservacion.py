@@ -33,6 +33,7 @@ TABLA = "criopreservacion"
 TABLA_MOV = "crio_movimientos"
 TABLA_TARIFAS = "crio_tarifas"
 TABLA_MENSAJES = "crio_mensajes"
+TABLA_PROTOCOLO = "crio_protocolo"
 EMPRESA = "Vitae Medicina Reproductiva"
 
 TIPOS_CRIO = ["Embriones", "Óvulos", "Semen"]
@@ -46,6 +47,8 @@ DIAS_AVISO = 60
 PAGO, COBERTURA, AJUSTE = "Pago", "Cobertura obra social", "Ajuste de vencimiento"
 DESCONGELAMIENTO, DESCARTE, DONACION, TRASLADO = "Descongelamiento", "Descarte", "Donación", "Traslado"
 CONTACTO, NOTA = "Aviso a la paciente", "Nota"
+CONTROL, DOCUMENTO, PROTOCOLO = "Control de tanque", "Documento", "Protocolo"
+ESTA, NO_ESTA = "Está", "No está"
 USOS = [DESCONGELAMIENTO, DESCARTE, DONACION, TRASLADO]
 FORMAS = ["Efectivo", "Transferencia", "Obra social", "Sin cargo", "Otro"]
 MEDIOS = ["WhatsApp", "Mail", "Llamada", "En persona", "Otro"]
@@ -54,12 +57,20 @@ ACTIVO, ANULADO = "Activo", "Anulado"
 
 COLUMNAS = ["id", "tipo", "fecha_crio", "paciente", "pareja", "dni", "medico", "cantidad", "pgta", "obra_social",
             "telefono", "mail", "primer_anio", "cubierto_hasta", "estado", "motivo_estado", "observaciones",
-            "planilla", "revisar", "hoja", "creado_por", "creado_el", "modificado_por", "modificado_el"]
+            "planilla", "revisar", "hoja", "creado_por", "creado_el", "modificado_por", "modificado_el",
+            "tanque", "canister", "goblet", "pajuelas", "dia", "calidad", "pgt_resultado", "ref"]
 COL_MOV = ["id", "registro_id", "fecha", "tipo", "forma", "meses", "importe", "moneda", "cotizacion", "desde", "hasta",
            "cantidad", "medio", "detalle", "caja_id", "numero_recibo", "estado", "usuario", "creado_el",
-           "anulado_por", "anulado_el", "motivo_anulacion", "resultado", "proximo"]
+           "anulado_por", "anulado_el", "motivo_anulacion", "resultado", "proximo", "ref"]
 COL_TARIFAS = ["desde", "valor_anual", "usuario", "creado_el"]
 COL_MENSAJES = ["etapa", "texto", "usuario", "creado_el"]
+COL_PROTOCOLO = ["orden", "paso", "dias", "detalle", "usuario", "creado_el"]
+DATOS_PAGO = "Datos de pago"  # se guarda en crio_mensajes como una etapa más
+AUTOMATICO = "automático"  # usuario de lo que carga la app sola (Facturación VMR, Agenda)
+PROTOCOLO_SUGERIDO = [("Último aviso", 180, "Aviso formal de que el mantenimiento está impago."),
+                      ("Carta documento", 365, "Intimación por escrito según lo que indique el abogado."),
+                      ("Decisión de dirección", 730, "Qué hacer según el consentimiento firmado.")]
+RESULTADOS_USO = ["Transferido", "No sobrevivió", "Embarazo positivo", "Negativo", "Otro"]
 
 # Comunicación con las pacientes: en qué etapa está cada una (según los días que faltan para el vencimiento),
 # qué mensaje le toca y qué respondió.
@@ -73,23 +84,26 @@ RESULTADOS = [ENVIADO, RESPONDIO, VA_A_PAGAR, DICE_PAGO, NO_CONTESTA, BAJA_RES, 
 MENSAJES_BASE = {
     AVISO: ("Hola {nombre}, ¿cómo estás? Te escribimos de {clinica}. Te recordamos que el mantenimiento anual de "
             "{que} vence el {fecha}. El valor actual es de {valor_anual} por año (o {valor_6_meses} por 6 meses). "
-            "Podés abonarlo en recepción o por transferencia. ¡Muchas gracias!"),
+            "Podés abonarlo en recepción o por transferencia.{datos_pago} ¡Muchas gracias!"),
     RECORDATORIO: ("Hola {nombre}, te escribimos de {clinica}. El mantenimiento anual de {que} vence el {fecha}. "
                    "Para mantenerlo al día podés abonar {valor_anual} por año o {valor_6_meses} por 6 meses, en "
-                   "recepción o por transferencia. Si ya lo abonaste, avisanos así lo registramos. ¡Gracias!"),
+                   "recepción o por transferencia.{datos_pago} Si ya lo abonaste, avisanos así lo registramos. ¡Gracias!"),
     VENCIDO: ("Hola {nombre}, te escribimos de {clinica}. El mantenimiento anual de {que} venció el {fecha}. "
-              "Para regularizarlo, el valor actual es de {valor_anual} por año (o {valor_6_meses} por 6 meses). "
+              "Para regularizarlo, el valor actual es de {valor_anual} por año (o {valor_6_meses} por 6 meses).{datos_pago} "
               "Si tenés alguna duda o querés conversar sobre {que}, respondé este mensaje y te ayudamos."),
     DEUDA: ("Hola {nombre}, te escribimos de {clinica}. Tenemos pendiente el mantenimiento de {que} desde el "
             "{fecha} ({anios}, {deuda} al valor actual). Es importante que te comuniques con nosotros para "
-            "regularizarlo o para indicarnos qué querés hacer con {que}. Quedamos atentos."),
+            "regularizarlo o para indicarnos qué querés hacer con {que}.{datos_pago} Quedamos atentos."),
 }
 CAMPOS_MENSAJE = {"{nombre}": "nombre de la paciente", "{que}": "«tus embriones criopreservados» / óvulos / semen",
                   "{fecha}": "fecha de vencimiento", "{valor_anual}": "valor del año", "{valor_6_meses}": "valor de 6 meses",
-                  "{deuda}": "lo que debe", "{anios}": "años que debe", "{clinica}": "Vitae Medicina Reproductiva"}
+                  "{deuda}": "lo que debe", "{anios}": "años que debe", "{clinica}": "Vitae Medicina Reproductiva",
+                  "{datos_pago}": "«Datos para transferir: …» (si están cargados)"}
 EDITABLES = {"tipo": "Tipo", "fecha_crio": "Fecha de crio", "paciente": "Paciente", "pareja": "Pareja", "dni": "DNI",
              "medico": "Médico", "cantidad": "Cantidad", "pgta": "PGTA", "obra_social": "Obra social",
-             "telefono": "Teléfono", "mail": "Mail", "primer_anio": "Primer año", "observaciones": "Observaciones"}
+             "telefono": "Teléfono", "mail": "Mail", "primer_anio": "Primer año", "observaciones": "Observaciones",
+             "tanque": "Tanque", "canister": "Canister", "goblet": "Goblet", "pajuelas": "Pajuelas / varillas",
+             "dia": "Día de desarrollo", "calidad": "Calidad", "pgt_resultado": "Resultado PGT"}
 OS_CUBRE_PRIMER_ANIO = {"ips"}  # IPS cubre el primer año sin que haga falta marcarlo
 
 
@@ -325,6 +339,7 @@ def preparar(raw: pd.DataFrame | None, raw_mov: pd.DataFrame | None = None, hoy:
     grupos = {k: g for k, g in mv.groupby("registro_id")} if len(mv) else {}
     hasta, usados, ult_pago, ult_aviso, n_pagos = [], [], [], [], []
     ult_res, ult_medio, prox, corregido = [], [], [], []
+    ctrl_f, ctrl_r, docs = [], [], []
     for _, r in x.iterrows():
         g = grupos.get(r["id"], pd.DataFrame(columns=mv.columns))
         act = g[g["estado"] != ANULADO] if len(g) else g
@@ -335,6 +350,15 @@ def preparar(raw: pd.DataFrame | None, raw_mov: pd.DataFrame | None = None, hoy:
         pagos = act[act["tipo"].isin([PAGO, COBERTURA])] if len(act) else act
         ult_pago.append(max((fecha(f) for f in pagos["fecha"]), default=pd.NaT) if len(pagos) else pd.NaT)
         n_pagos.append(int(len(pagos)))
+        ct = act[act["tipo"] == CONTROL] if len(act) else act
+        if len(ct):
+            ct = ct.assign(_f=_fechas(ct["fecha"]), _k=range(len(ct))).sort_values(["_f", "_k"], kind="mergesort")
+            ctrl_f.append(ct.iloc[-1]["_f"])
+            ctrl_r.append(ct.iloc[-1]["resultado"])
+        else:
+            ctrl_f.append(pd.NaT)
+            ctrl_r.append("")
+        docs.append(int((act["tipo"] == DOCUMENTO).sum()) if len(act) else 0)
         av = act[act["tipo"] == CONTACTO] if len(act) else act
         if len(av):
             av = av.assign(_f=_fechas(av["fecha"]), _k=range(len(av))).sort_values(["_f", "_k"], kind="mergesort")
@@ -403,8 +427,116 @@ def preparar(raw: pd.DataFrame | None, raw_mov: pd.DataFrame | None = None, hoy:
         motivo.append(m)
     x["_avisar_hoy"] = pd.Series(toca, index=x.index, dtype=bool)
     x["_motivo_aviso"] = pd.Series(motivo, index=x.index, dtype=object)
+    x["_ult_control"] = pd.to_datetime(pd.Series(ctrl_f, index=x.index, dtype=object))
+    x["_control"] = pd.Series(ctrl_r, index=x.index, dtype=object)
+    x["_no_encontrado"] = ((x["_control"] == NO_ESTA) & (x["_estado"] != FINALIZADA)).astype(bool)
+    x["_documentos"] = pd.Series(docs, index=x.index, dtype=int)
+    x["_pkey"] = pd.Series([clave_paciente(p, dn) for p, dn in zip(x["paciente"], x["dni"])], index=x.index,
+                           dtype=object)
     x["_orden"] = range(len(x))
     return x
+
+
+def clave_paciente(paciente: Any, dni: Any = "") -> str:
+    """La misma paciente aunque tenga varias crios: por el nombre, sin importar el orden ni la coma (el DNI
+    muchas veces falta en las crios viejas). Los nombres escritos distinto se unifican desde «Duplicados»."""
+    toks = sorted(w for w in _norm(_txt(paciente).split("/")[0]).split() if len(w) > 1)
+    return "N" + " ".join(toks)
+
+
+def por_paciente(d: pd.DataFrame) -> pd.DataFrame:
+    """Una fila por paciente con todas sus crios: cuántas, cuántas unidades quedan, la peor situación y lo que
+    debe en total. ``_id`` = la crio a abrir (la más urgente)."""
+    if d.empty:
+        return pd.DataFrame(columns=["_pkey", "_id", "Paciente", "Crios", "Tipos", "En custodia", "Situación", "Debe",
+                                     "_deuda", "Último aviso", "_sit_rank"])
+    rango = {VENCIDA: 0, POR_VENCER: 1, SIN_DATOS: 2, BAJA_PEND: 3, AL_DIA: 4, FINALIZADA: 5}
+    filas = []
+    for k, g in d.groupby("_pkey", sort=False):
+        g = g.assign(_r=g["_situacion"].map(rango).fillna(9)).sort_values(["_r", "_dias"], na_position="last")
+        p = g.iloc[0]
+        vivas = g[g["_situacion"] != FINALIZADA]
+        filas.append({"_pkey": k, "_id": p["id"], "Paciente": p["paciente"] + (f" / {p['pareja']}" if p["pareja"] else ""),
+                      "Crios": int(len(g)), "Tipos": ", ".join(sorted(set(g["tipo"]))),
+                      "En custodia": int(vivas["_quedan"].fillna(vivas["_cantidad"]).fillna(0).sum()),
+                      "Situación": p["_situacion"], "_deuda": float(g["_deuda"].sum()),
+                      "Debe": dinero(float(g["_deuda"].sum())) if g["_deuda"].sum() else "",
+                      "Último aviso": (g["_ult_aviso"].max().strftime("%d/%m/%Y") if g["_ult_aviso"].notna().any() else ""),
+                      "_sit_rank": int(p["_r"])})
+    return pd.DataFrame(filas)
+
+
+def posibles_duplicados(d: pd.DataFrame, mov: pd.DataFrame | None = None) -> list[tuple[str, str, str]]:
+    """Pares de crios que parecen la misma cargada dos veces (misma paciente, mismo tipo, a 3 días o menos) o la
+    misma paciente con el nombre escrito distinto. (id, id, motivo). Los marcados «no es duplicado» no vuelven."""
+    m = normalizar_mov(mov)
+    descartados = {r for r in m.loc[(m["estado"] != ANULADO) & m["ref"].str.startswith("NODUP:"), "ref"]}
+    vivas = d[d["_situacion"] != FINALIZADA] if len(d) else d
+    out: list[tuple[str, str, str]] = []
+    filas = list(vivas[["id", "paciente", "pareja", "tipo", "_fecha_crio", "_pkey", "dni"]]
+                 .rename(columns={"_fecha_crio": "fc", "_pkey": "pkey"}).itertuples(index=False))
+    # Sólo se comparan las que comparten alguna palabra del nombre (si no, serían 40 mil comparaciones)
+    por_token: dict[str, list[int]] = {}
+    toks = [_tokens(f.paciente.split("/")[0]) for f in filas]
+    for i, t in enumerate(toks):
+        for w in t:
+            por_token.setdefault(w, []).append(i)
+    pares: set[tuple[int, int]] = set()
+    for ids in por_token.values():
+        if len(ids) > 40:  # palabras muy comunes (MARIA): no alcanzan solas
+            continue
+        for j, i in enumerate(ids):
+            for k in ids[j + 1:]:
+                pares.add((min(i, k), max(i, k)))
+    for i, k in sorted(pares):
+        a, b = filas[i], filas[k]
+        ref = "NODUP:" + "|".join(sorted([a.id, b.id]))
+        if ref in descartados:
+            continue
+        mismo = a.pkey == b.pkey
+        cerca = pd.notna(a.fc) and pd.notna(b.fc) and abs((a.fc - b.fc).days) <= 3
+        if mismo:
+            if a.tipo == b.tipo and cerca:
+                out.append((a.id, b.id, "Misma paciente y tipo a 3 días o menos: ¿es la misma crio cargada dos veces?"))
+            continue
+        da, db = re.sub(r"\D", "", a.dni), re.sub(r"\D", "", b.dni)
+        if da and db and da != db:
+            continue
+        if parecido(a.paciente.split("/")[0], b.paciente.split("/")[0]) >= 0.99:
+            if a.tipo == b.tipo and cerca:
+                out.append((a.id, b.id, "Misma paciente y tipo a 3 días o menos: ¿es la misma crio cargada dos veces?"))
+            else:
+                out.append((a.id, b.id, "Parece la misma paciente con el nombre escrito distinto"))
+    return out
+
+
+def resolver_duplicado(raw: pd.DataFrame | None, mov: pd.DataFrame | None, id_a: str, id_b: str, decision: str, *,
+                       usuario: str) -> tuple[pd.DataFrame | None, pd.DataFrame | None, str]:
+    """decision: «duplicada» (la segunda queda Finalizada como duplicada), «mismo nombre» (la segunda toma el nombre y
+    el DNI de la primera) o «distintas» (no se vuelve a preguntar)."""
+    x = normalizar(raw)
+    ia, ib = x.index[x["id"] == id_a], x.index[x["id"] == id_b]
+    if not len(ia) or not len(ib):
+        return None, None, "No encontré las crios."
+    a, b = ia[0], ib[0]
+    ref = "NODUP:" + "|".join(sorted([id_a, id_b]))
+    if decision == "duplicada":
+        x.at[b, "estado"], x.at[b, "motivo_estado"] = FINALIZADA, f"Duplicada de la crio del {fmt_fecha(x.at[a, 'fecha_crio'])}"
+        x.at[b, "modificado_por"], x.at[b, "modificado_el"] = usuario, _ahora()
+        notas = [_mov(id_b, NOTA, usuario, detalle="Marcada como duplicada", ref=ref)]
+    elif decision == "mismo nombre":
+        antes = x.at[b, "paciente"]
+        x.at[b, "paciente"] = x.at[a, "paciente"]
+        if x.at[a, "dni"] and not x.at[b, "dni"]:
+            x.at[b, "dni"] = x.at[a, "dni"]
+        x.at[b, "modificado_por"], x.at[b, "modificado_el"] = usuario, _ahora()
+        notas = [_mov(id_b, NOTA, usuario, detalle=f"Cambio de datos · Paciente: «{antes}» → «{x.at[a, 'paciente']}»",
+                      ref=ref)]
+    elif decision == "distintas":
+        notas = [_mov(id_a, NOTA, usuario, detalle="No es duplicado (revisado)", ref=ref)]
+    else:
+        return None, None, "Elegí qué hacer."
+    return x, _con(mov, notas), ""
 
 
 def etapa_de(dias: float) -> str:
@@ -530,8 +662,19 @@ def para_avisar(d: pd.DataFrame) -> pd.DataFrame:
         return x
     rango = {RECORDATORIO: 0, VENCIDO: 1, AVISO: 2, DEUDA: 3}
     clave = [(rango.get(e, 9), (dd if e in (RECORDATORIO, AVISO) else -dd)) for e, dd in zip(x["_etapa"], x["_dias"])]
-    return x.assign(_k1=[c[0] for c in clave], _k2=[c[1] for c in clave]).sort_values(["_k1", "_k2"]).drop(
+    x = x.assign(_k1=[c[0] for c in clave], _k2=[c[1] for c in clave]).sort_values(["_k1", "_k2"]).drop(
         columns=["_k1", "_k2"])
+    if "_pkey" in x.columns:  # un aviso por paciente (el de la crio más urgente)
+        x = x.drop_duplicates("_pkey", keep="first")
+    return x
+
+
+def crios_de(d: pd.DataFrame, f: pd.Series | dict[str, Any], solo_vivas: bool = True) -> pd.DataFrame:
+    """Todas las crios de la misma paciente (la de ``f`` primero)."""
+    x = d[d["_pkey"] == f.get("_pkey")] if "_pkey" in d.columns else d[d["id"] == f.get("id")]
+    if solo_vivas:
+        x = x[x["_situacion"] != FINALIZADA]
+    return pd.concat([x[x["id"] == f.get("id")], x[x["id"] != f.get("id")].sort_values("_fecha_crio")])
 
 
 def resumen(d: pd.DataFrame, mov: pd.DataFrame | None, hoy: date | None = None) -> dict[str, Any]:
@@ -592,11 +735,12 @@ def _nombre_corto(paciente: str) -> str:
 
 
 def plantillas(raw: pd.DataFrame | None) -> dict[str, str]:
-    """El mensaje de cada etapa: el último guardado o el de base."""
+    """El mensaje de cada etapa (el último guardado o el de base) y los datos para pagar."""
     out = dict(MENSAJES_BASE)
+    out[DATOS_PAGO] = ""
     x = _base(raw, COL_MENSAJES)
     for _, r in x.iterrows():
-        if r["etapa"] in out and r["texto"]:
+        if r["etapa"] in out and (r["texto"] or r["etapa"] == DATOS_PAGO):
             out[r["etapa"]] = r["texto"]
     return out
 
@@ -605,7 +749,8 @@ def guardar_plantillas(raw: pd.DataFrame | None, textos: dict[str, str], usuario
     actuales = plantillas(raw)
     x = _base(raw, COL_MENSAJES)
     nuevas = [{"etapa": e, "texto": t.strip(), "usuario": usuario, "creado_el": _ahora()}
-              for e, t in textos.items() if e in ETAPAS and t.strip() and t.strip() != actuales.get(e, "")]
+              for e, t in textos.items() if (e in ETAPAS and t.strip() or e == DATOS_PAGO)
+              and t.strip() != actuales.get(e, "")]
     if not nuevas:
         return None, 0
     return pd.concat([x[COL_MENSAJES], pd.DataFrame(nuevas)], ignore_index=True), len(nuevas)
@@ -616,7 +761,8 @@ def _que(tipo: str) -> str:
             "Semen": "la muestra de semen criopreservada"}.get(_txt(tipo), "lo criopreservado")
 
 
-def armar_mensaje(f: pd.Series | dict[str, Any], plantilla: str, tarifa: float, hoy: date | None = None) -> str:
+def armar_mensaje(f: pd.Series | dict[str, Any], plantilla: str, tarifa: float, hoy: date | None = None,
+                  datos_pago: str = "") -> str:
     hasta = f.get("_hasta")
     anios = int(f.get("_anios_debe") or 0)
     valores = {"{nombre}": _nombre_corto(f.get("paciente", "")), "{clinica}": EMPRESA, "{que}": _que(f.get("tipo")),
@@ -624,7 +770,8 @@ def armar_mensaje(f: pd.Series | dict[str, Any], plantilla: str, tarifa: float, 
                "{valor_anual}": dinero(tarifa) if tarifa else "el valor vigente",
                "{valor_6_meses}": dinero(tarifa / 2) if tarifa else "la mitad",
                "{deuda}": dinero(anios * tarifa) if tarifa and anios else "el saldo",
-               "{anios}": f"{anios} año{'s' if anios != 1 else ''}" if anios else "el período vencido"}
+               "{anios}": f"{anios} año{'s' if anios != 1 else ''}" if anios else "el período vencido",
+               "{datos_pago}": f" Datos para transferir: {_txt(datos_pago).rstrip('.')}." if _txt(datos_pago) else ""}
     texto = plantilla
     for k, v in valores.items():
         texto = texto.replace(k, v)
@@ -640,7 +787,8 @@ def mensaje_aviso(f: pd.Series | dict[str, Any], tarifa: float, hoy: date | None
         h = f.get("_hasta")
         etapa = etapa_de((h - hoy_ts).days) if pd.notna(h) else VENCIDO
         etapa = etapa or AVISO
-    return armar_mensaje(f, (textos or MENSAJES_BASE)[etapa], tarifa, hoy)
+    t = textos or MENSAJES_BASE
+    return armar_mensaje(f, t[etapa], tarifa, hoy, t.get(DATOS_PAGO, ""))
 
 
 def link_whatsapp(tel: Any, texto: str) -> str:
@@ -676,7 +824,8 @@ def _con(mov: pd.DataFrame | None, filas: list[dict[str, str]]) -> pd.DataFrame:
 
 def alta(raw: pd.DataFrame | None, *, usuario: str, tipo: str, fecha_crio: Any, paciente: str, cantidad: Any,
          obra_social: str = "", primer_anio: str = "Sin dato", pareja: str = "", dni: str = "", medico: str = "",
-         pgta: str = "", telefono: str = "", mail: str = "", observaciones: str = "") -> tuple[pd.DataFrame | None, str, str]:
+         pgta: str = "", telefono: str = "", mail: str = "", observaciones: str = "", **extra: Any
+         ) -> tuple[pd.DataFrame | None, str, str]:
     """(pestaña, id nuevo, error)."""
     if tipo not in TIPOS_CRIO:
         return None, "", "Elegí qué se criopreservó."
@@ -694,6 +843,9 @@ def alta(raw: pd.DataFrame | None, *, usuario: str, tipo: str, fecha_crio: Any, 
                  "obra_social": _txt(obra_social).upper(), "telefono": _txt(telefono), "mail": _txt(mail),
                  "primer_anio": primer_anio if primer_anio in PRIMER_ANIO else "Sin dato", "estado": VIGENTE,
                  "observaciones": _txt(observaciones), "creado_por": usuario, "creado_el": _ahora()})
+    for c in ("tanque", "canister", "goblet", "pajuelas", "dia", "calidad", "pgt_resultado"):
+        if c in extra:
+            fila[c] = _txt(extra[c])
     h = hasta_inicial(fila["fecha_crio"], fila["obra_social"], fila["primer_anio"])
     fila["cubierto_hasta"] = "" if pd.isna(h) else h.strftime("%Y-%m-%d")
     return pd.concat([x, pd.DataFrame([fila], columns=x.columns)], ignore_index=True), fila["id"], ""
@@ -725,9 +877,12 @@ def editar(raw: pd.DataFrame | None, mov: pd.DataFrame | None, id_: str, cambios
         sin_pagos = normalizar_mov(mov)
         sin_pagos = sin_pagos[(sin_pagos["registro_id"] == id_) & (sin_pagos["estado"] != ANULADO)
                               & sin_pagos["tipo"].isin([PAGO, COBERTURA, AJUSTE])]
-        if sin_pagos.empty and x.at[i, "hoja"] == "":  # cargada en la app y sin pagos: se recalcula la cobertura
+        auto = x.at[i, "hoja"] == "Facturación VMR"
+        if sin_pagos.empty and (x.at[i, "hoja"] == "" or (auto and x.at[i, "primer_anio"] != "Sin dato")):
             h = hasta_inicial(x.at[i, "fecha_crio"], x.at[i, "obra_social"], x.at[i, "primer_anio"])
             x.at[i, "cubierto_hasta"] = "" if pd.isna(h) else h.strftime("%Y-%m-%d")
+    if x.at[i, "hoja"] == "Facturación VMR" and x.at[i, "cantidad"] and x.at[i, "primer_anio"] != "Sin dato":
+        x.at[i, "revisar"] = ""  # ya se completó lo que faltaba
     x.at[i, "modificado_por"], x.at[i, "modificado_el"] = usuario, _ahora()
     return x, _con(mov, [_mov(id_, NOTA, usuario, detalle="Cambio de datos · " + " · ".join(notas))]), ""
 
@@ -802,7 +957,7 @@ def registrar_pago(raw: pd.DataFrame | None, mov: pd.DataFrame | None, caja: pd.
 
 
 def registrar_uso(mov: pd.DataFrame | None, d: pd.DataFrame, id_: str, *, usuario: str, tipo: str, fecha_: Any,
-                  cantidad: Any, detalle: str = "") -> tuple[pd.DataFrame | None, str]:
+                  cantidad: Any, detalle: str = "", resultado: str = "", ref: str = "") -> tuple[pd.DataFrame | None, str]:
     if tipo not in USOS:
         return None, "Elegí qué pasó."
     f = d[d["id"] == id_]
@@ -814,7 +969,8 @@ def registrar_uso(mov: pd.DataFrame | None, d: pd.DataFrame, id_: str, *, usuari
     q = f.iloc[0]["_quedan"]
     if pd.notna(q) and n > q + 0.001:
         return None, f"Quedan {int(q)}: no se pueden usar {int(n)}."
-    return _con(mov, [_mov(id_, tipo, usuario, fecha=fecha_, cantidad=str(int(n)), detalle=detalle)]), ""
+    return _con(mov, [_mov(id_, tipo, usuario, fecha=fecha_, cantidad=str(int(n)), detalle=detalle,
+                           resultado=resultado, ref=ref)]), ""
 
 
 def registrar_aviso(mov: pd.DataFrame | None, ids: list[str], *, usuario: str, medio: str, detalle: str = "",
@@ -857,6 +1013,66 @@ def corregir_mov(mov: pd.DataFrame | None, mov_id: str, *, usuario: str, fecha_:
         return None, "No hay cambios."
     m.at[i, "detalle"] = f"{m.at[i, 'detalle']} [corregido por {usuario} el {_ahora()[:16]}: {', '.join(cambios)}]".strip()
     return m, ""
+
+
+def registrar_control(mov: pd.DataFrame | None, resultados: dict[str, str], *, usuario: str, tanque: str = "",
+                      nota: str = "", fecha_: Any = None) -> pd.DataFrame:
+    """Control de tanque con embriología: para cada crio, si está o no está donde dice la ficha."""
+    det = " · ".join(t for t in (f"Tanque {tanque}" if tanque else "", nota) if t)
+    return _con(mov, [_mov(i, CONTROL, usuario, fecha=fecha_ or _hoy(), resultado=r if r in (ESTA, NO_ESTA) else ESTA,
+                           detalle=det) for i, r in resultados.items()])
+
+
+def agregar_documento(mov: pd.DataFrame | None, id_: str, *, usuario: str, nombre: str, link: str
+                      ) -> tuple[pd.DataFrame | None, str]:
+    if not _txt(nombre):
+        return None, "Poné el nombre del documento."
+    if not _txt(link).startswith("http"):
+        return None, "Falta el link del documento."
+    return _con(mov, [_mov(id_, DOCUMENTO, usuario, detalle=_txt(nombre), ref=_txt(link))]), ""
+
+
+def pasos_protocolo(raw: pd.DataFrame | None) -> pd.DataFrame:
+    """Los pasos del protocolo de mora (vacío = sin protocolo): paso, a cuántos días de vencida, detalle."""
+    x = _base(raw, COL_PROTOCOLO)
+    x = x[x["paso"] != ""].copy()
+    x["_dias"] = _num(x["dias"]).astype(int) if len(x) else pd.Series(dtype=int)
+    return x.sort_values("_dias").reset_index(drop=True)
+
+
+def guardar_protocolo(pasos: pd.DataFrame, usuario: str) -> pd.DataFrame:
+    filas = []
+    for k, r in enumerate(pasos.to_dict("records")):
+        paso = _txt(r.get("Paso") or r.get("paso"))
+        if not paso:
+            continue
+        filas.append({"orden": str(k + 1), "paso": paso, "dias": str(int(numero(r.get("Días") or r.get("dias")))),
+                      "detalle": _txt(r.get("Detalle") or r.get("detalle")), "usuario": usuario, "creado_el": _ahora()})
+    return pd.DataFrame(filas, columns=COL_PROTOCOLO)
+
+
+def protocolo_pendiente(d: pd.DataFrame, mov: pd.DataFrame | None, pasos: pd.DataFrame) -> pd.Series:
+    """El paso del protocolo que le toca a cada crio vencida (el primero cuyo plazo ya pasó y no se hizo)."""
+    if d.empty or pasos is None or pasos.empty:
+        return pd.Series([""] * len(d), index=d.index, dtype=object)
+    m = normalizar_mov(mov)
+    hechos = m[(m["tipo"] == PROTOCOLO) & (m["estado"] != ANULADO)]
+    hechos_por = {k: set(g["resultado"]) for k, g in hechos.groupby("registro_id")} if len(hechos) else {}
+    out = []
+    for _, r in d.iterrows():
+        if r["_situacion"] != VENCIDA or pd.isna(r["_dias"]):
+            out.append("")
+            continue
+        vencida = -int(r["_dias"])
+        hechos_r = hechos_por.get(r["id"], set())
+        pend = next((p for p, di in zip(pasos["paso"], pasos["_dias"]) if vencida >= di and p not in hechos_r), "")
+        out.append(pend)
+    return pd.Series(out, index=d.index, dtype=object)
+
+
+def registrar_protocolo(mov: pd.DataFrame | None, id_: str, paso: str, *, usuario: str, detalle: str = "",
+                       fecha_: Any = None) -> pd.DataFrame:
+    return _con(mov, [_mov(id_, PROTOCOLO, usuario, fecha=fecha_ or _hoy(), resultado=paso, detalle=detalle)])
 
 
 def ajustar_vencimiento(mov: pd.DataFrame | None, id_: str, *, usuario: str, hasta: Any, motivo: str
@@ -1104,6 +1320,54 @@ def antiguedad_deuda(d: pd.DataFrame) -> pd.DataFrame:
                          for n, a, b in tramos])
 
 
+def recuperado_por_mes(d: pd.DataFrame, mov: pd.DataFrame | None) -> pd.DataFrame:
+    """Lo que se cobró de mantenimientos que ya estaban vencidos (deuda recuperada), por mes."""
+    m = normalizar_mov(mov)
+    p = m[(m["estado"] != ANULADO) & (m["tipo"] == PAGO)]
+    if p.empty:
+        return pd.DataFrame(columns=["Mes", "_mes", "Pagos", "Pesos", "Dólares"])
+    p = p.assign(_f=_fechas(p["fecha"]), _d=_fechas(p["desde"]), _i=_num(p["importe"]))
+    p = p[p["_f"].notna() & p["_d"].notna() & (p["_d"] < p["_f"] - pd.Timedelta(days=15))]
+    if p.empty:
+        return pd.DataFrame(columns=["Mes", "_mes", "Pagos", "Pesos", "Dólares"])
+    p = p.assign(_mes=[f.strftime("%Y-%m") for f in p["_f"]])
+    return pd.DataFrame([{"Mes": k, "_mes": k, "Pagos": int(len(g)), "Pesos": float(g.loc[g["moneda"] != "USD", "_i"].sum()),
+                          "Dólares": float(g.loc[g["moneda"] == "USD", "_i"].sum())} for k, g in p.groupby("_mes")])
+
+
+def renovacion(d: pd.DataFrame, mov: pd.DataFrame | None, hoy: date | None = None) -> dict[str, Any]:
+    """De los mantenimientos que vencieron en los últimos 12 meses (y hace más de 60 días), cuántos se renovaron
+    dentro de los 60 días."""
+    hoy_ts = pd.Timestamp(hoy or _hoy())
+    m = normalizar_mov(mov)
+    m = m.assign(_o=range(len(m))).sort_values(["creado_el", "_o"], kind="mergesort")
+    vencieron = renovaron = 0
+    grupos = {k: g for k, g in m.groupby("registro_id")} if len(m) else {}
+    for _, r in d[d["_situacion"] != FINALIZADA].iterrows():
+        g = grupos.get(r["id"], m.iloc[0:0])
+        base = r["cubierto_hasta"] or ("" if r["hoja"] else hasta_inicial(r["fecha_crio"], r["obra_social"], r["primer_anio"]))
+        _, periodos = cadena(base, g)
+        fechas_pago = {i: fecha(f) for i, f in zip(g["id"], g["fecha"])}
+        cortes = [fecha(base)] + [h for _, h in periodos.values()]
+        for v in cortes:
+            if pd.isna(v) or not (hoy_ts - pd.Timedelta(days=365) <= v <= hoy_ts - pd.Timedelta(days=60)):
+                continue
+            vencieron += 1
+            if any(de == v and pd.notna(fechas_pago.get(i)) and fechas_pago[i] <= v + pd.Timedelta(days=60)
+                   for i, (de, _) in periodos.items()):
+                renovaron += 1
+    return {"vencieron": vencieron, "renovaron": renovaron,
+            "pct": (renovaron / vencieron * 100) if vencieron else None}
+
+
+def avance_hoy(d: pd.DataFrame, mov: pd.DataFrame | None, hoy: date | None = None) -> dict[str, int]:
+    """Avisos de hoy: cuántos se registraron y cuántos quedan."""
+    hoy_iso = pd.Timestamp(hoy or _hoy()).strftime("%Y-%m-%d")
+    m = normalizar_mov(mov)
+    hechos = m[(m["tipo"] == CONTACTO) & (m["estado"] != ANULADO) & (m["fecha"] == hoy_iso) & (m["usuario"] != AUTOMATICO)]
+    return {"hechos": int(hechos["registro_id"].nunique()), "quedan": int(d["_avisar_hoy"].sum()) if len(d) else 0}
+
+
 def tabla_planilla(d: pd.DataFrame) -> pd.DataFrame:
     """Como la planilla: fecha crio, paciente, médico, DNI, cantidad, PGTA, obra social, cubierto hasta, situación…"""
     if d.empty:
@@ -1119,6 +1383,8 @@ def tabla_planilla(d: pd.DataFrame) -> pd.DataFrame:
         "Situación": d["_situacion"],
         "Debe": [f"{a} año{'s' if a > 1 else ''}" if a else "" for a in d["_anios_debe"]],
         "Teléfono": d["telefono"], "Mail": d["mail"],
+        "Ubicación": [" · ".join(v for v in (t, c, g, pj) if v) for t, c, g, pj in
+                      zip(d["tanque"], d["canister"], d["goblet"], d["pajuelas"])],
         "Último aviso": d["_ult_aviso"].dt.strftime("%d/%m/%Y").fillna(""),
         "Observaciones": d["observaciones"]})
 
@@ -1431,6 +1697,7 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
     tar = leer(TABLA_TARIFAS)
     tarifa = tarifa_vigente(tar, hoy)
     raw, raw_mov = leer(TABLA), leer(TABLA_MOV)
+    raw, raw_mov = _al_dia_solo(st, leer, guardar, raw, raw_mov, hoy)
     d = preparar(raw, raw_mov, hoy, tarifa)
     from vitae.modulos import caja_administracion as ca
 
@@ -1443,11 +1710,18 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
     except Exception:
         textos = dict(MENSAJES_BASE)
     d["_deuda_tipo"] = clasificar_deuda(d, cobros) if len(d) else pd.Series(dtype=object)
+    try:
+        pasos = pasos_protocolo(leer(TABLA_PROTOCOLO))
+    except Exception:
+        pasos = pasos_protocolo(None)
+    d["_protocolo"] = protocolo_pendiente(d, raw_mov, pasos)
+    duplicados = posibles_duplicados(d, raw_mov) if len(d) else []
     ctx = {"leer": leer, "guardar": guardar, "usuario": usuario, "es_admin": es_admin, "hoy": hoy, "logo": logo,
-           "tarifa": tarifa, "raw_mov": raw_mov, "cobros": cobros, "textos": textos}
+           "tarifa": tarifa, "raw_mov": raw_mov, "cobros": cobros, "textos": textos, "pasos": pasos,
+           "duplicados": duplicados, "d": d}
     cola = para_avisar(d)
     urgentes = int((cola["_etapa"] != DEUDA).sum()) if len(cola) else 0
-    secciones = ["Hoy", f"Avisos ({urgentes})" if urgentes else "Avisos", "Pacientes", "Nueva crio"]
+    secciones = ["Hoy", f"Avisos ({urgentes})" if urgentes else "Avisos", "Pacientes", "Tanques", "Nueva crio"]
     if len(cobros):
         secciones.append(f"Cobros en caja ({len(cobros)})")
     secciones.append("Análisis")
@@ -1464,8 +1738,38 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
     if d.empty and base not in ("Nueva crio", "Configuración", "Importar"):
         st.info("Todavía no hay criopreservaciones." + (" Traé la planilla en «Importar»." if es_admin else ""))
         return
-    {"Hoy": _hoy_pantalla, "Avisos": _avisos, "Pacientes": _pacientes, "Nueva crio": _nueva, "Cobros en caja": _cobros,
+    {"Hoy": _hoy_pantalla, "Avisos": _avisos, "Pacientes": _pacientes, "Tanques": _tanques, "Nueva crio": _nueva,
+     "Cobros en caja": _cobros,
      "Análisis": _analisis, "Configuración": _configuracion, "Importar": _importar}[base](st, d, ctx)
+
+
+def _al_dia_solo(st: Any, leer: Callable[[str], pd.DataFrame], guardar: Callable[[str, pd.DataFrame], Any],
+                 raw: pd.DataFrame, raw_mov: pd.DataFrame, hoy: date) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Lo de Facturación VMR y la Agenda se carga solo (una vez cada 30 minutos por sesión)."""
+    from vitae.core import fecha as fx
+
+    ahora = fx.ahora()
+    ult = st.session_state.get("cr_auto_el")
+    if ult is not None and (ahora - ult).total_seconds() < 1800:
+        return raw, raw_mov
+    st.session_state["cr_auto_el"] = ahora
+    try:
+        from vitae.core import permisos
+        from vitae.modulos import criopreservacion_auto as auto
+
+        nx, nm, hechos = auto.sincronizar(raw, raw_mov, leer("facturacion_vmr"), leer("agenda_quirofano"), hoy)
+        if nx is None and nm is None:
+            return raw, raw_mov
+        with permisos.sistema():  # lo hace la app, no la usuaria
+            if nx is not None:
+                guardar(TABLA, nx)
+            if nm is not None:
+                guardar(TABLA_MOV, nm)
+        st.session_state["cr_auto_hechos"] = hechos
+        return (nx if nx is not None else raw), (nm if nm is not None else raw_mov)
+    except Exception as exc:  # nunca frena el módulo
+        print(f"[criopreservacion] carga automática: {type(exc).__name__}: {exc}")
+        return raw, raw_mov
 
 
 def _ir(st: Any, sec: str, id_: str = "") -> None:
@@ -1477,8 +1781,9 @@ def _hoy_pantalla(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     r = resumen(d, ctx["raw_mov"], ctx["hoy"])
     custodia = " · ".join(f"{v['unidades']} {unidad(t, v['unidades'])}" for t, v in r["por_tipo"].items()) or "—"
     cob = " · ".join(dinero(v, mo) for mo, v in r["cobrado_mes"].items()) or dinero(0)
+    n_pac = int(d.loc[d["_situacion"] != FINALIZADA, "_pkey"].nunique()) if len(d) else 0
     _kpis(st, [
-        ("En custodia", f"{r['crios']} crios", custodia, ""),
+        ("En custodia", f"{n_pac} pacientes", f"{r['crios']} crios · {custodia}", ""),
         ("Al día", str(r["al_dia"]), "mantenimiento pago", "ok"),
         ("Vencen en 60 días", str(r["por_vencer"]), f"{r['vencen_30']} en los próximos 30", "amb" if r["por_vencer"] else ""),
         ("Vencidas", str(r["vencidas"]), (f"deben {dinero(r['deuda'])}" if ctx["tarifa"] else ""),
@@ -1489,30 +1794,56 @@ def _hoy_pantalla(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     corregir = d[d["_corregir"]]
     revisar = d[d["_revisar"] & (d["_situacion"] != FINALIZADA)]
     bajas = d[d["_situacion"] == BAJA_PEND]
-    st.markdown("##### Para hacer hoy")
     urg = cola[cola["_etapa"] != DEUDA] if len(cola) else cola
     viejas = int((cola["_etapa"] == DEUDA).sum()) if len(cola) else 0
+    av = avance_hoy(d, ctx["raw_mov"], ctx["hoy"])
+    st.markdown("##### Para hacer hoy")
     tareas = [
         ("Avisos para enviar", len(urg), " · ".join(f"{int((urg['_etapa'] == e).sum())} {e.lower()}"
                                                     for e in (RECORDATORIO, VENCIDO, AVISO) if (urg["_etapa"] == e).any())
-         + (f" · y {viejas} deudas viejas" if viejas else ""), "Empezar", "Avisos", ":material/campaign:"),
+         + (f" · y {viejas} deudas viejas" if viejas else "") + (f" · hoy ya {av['hechos']} hechos" if av["hechos"] else ""),
+         "Empezar", "Avisos", ":material/campaign:", ""),
         ("Cobros en caja para pasar", len(ctx["cobros"]), "recibos de crio de Caja Administración", "Ver",
-         "Cobros en caja", ":material/link:"),
+         "Cobros en caja", ":material/link:", ""),
+        ("Protocolo de mora", int((d["_protocolo"] != "").sum()), "pasos que ya tocan", "Ver", "Pacientes",
+         ":material/gavel:", "Protocolo pendiente"),
         ("Contacto a corregir", len(corregir), "sin teléfono ni mail, o dato equivocado", "Ver", "Pacientes",
-         ":material/contact_phone:"),
-        ("Para revisar", len(revisar), "datos de la planilla que no cierran", "Ver", "Pacientes", ":material/rule:"),
+         ":material/contact_phone:", "Contacto a corregir"),
+        ("Posibles duplicados", len(ctx["duplicados"]), "misma crio dos veces o nombre escrito distinto", "Revisar",
+         "Pacientes", ":material/content_copy:", "Duplicados"),
+        ("No encontradas en el tanque", int(d["_no_encontrado"].sum()), "según el último control", "Ver", "Pacientes",
+         ":material/report:", "No encontradas en el tanque"),
+        ("Sin ubicación", int(((d["tanque"] == "") & (d["_situacion"] != FINALIZADA)).sum()), "falta tanque / canister",
+         "Ver", "Tanques", ":material/location_off:", ""),
+        ("Para revisar", len(revisar), "datos de la planilla o cargadas solas", "Ver", "Pacientes", ":material/rule:",
+         "A revisar"),
     ]
-    cols = st.columns(len(tareas))
-    for col, (titulo, n, sub, boton, destino, icono) in zip(cols, tareas):
-        with col.container(border=True):
-            st.markdown(f'<div class="cr-td"><b>{_e(titulo)}</b><span class="{"mal" if n else "ok"}">{n}</span>'
-                        f"<i>{_e(sub) if n else 'nada pendiente'}</i></div>", unsafe_allow_html=True)
-            if n and st.button(boton, key=f"cr_hoy_{destino}_{titulo}", icon=icono, use_container_width=True):
-                if titulo == "Contacto a corregir":
-                    st.session_state["cr_pa_sit"] = "Contacto a corregir"
-                elif titulo == "Para revisar":
-                    st.session_state["cr_pa_sit"] = "A revisar"
-                _ir(st, destino)
+    tareas = [t for t in tareas if t[1] or t[0] in ("Avisos para enviar", "Cobros en caja para pasar")]
+    for i in range(0, len(tareas), 4):
+        fila = tareas[i:i + 4]
+        cols = st.columns(4)
+        for col, (titulo, n, sub, boton, destino, icono, filtro) in zip(cols, fila):
+            with col.container(border=True):
+                st.markdown(f'<div class="cr-td"><b>{_e(titulo)}</b><span class="{"mal" if n else "ok"}">{n}</span>'
+                            f"<i>{_e(sub) if n else 'nada pendiente'}</i></div>", unsafe_allow_html=True)
+                if n and st.button(boton, key=f"cr_hoy_{titulo}", icon=icono, use_container_width=True):
+                    if filtro:
+                        st.session_state["cr_pa_sit"] = filtro
+                    _ir(st, destino)
+    hechos = st.session_state.pop("cr_auto_hechos", None)
+    m = normalizar_mov(ctx["raw_mov"])
+    auto = m[(m["usuario"] == AUTOMATICO) & (m["estado"] != ANULADO)]
+    auto = auto[_fechas(auto["creado_el"]) >= pd.Timestamp(ctx["hoy"]) - pd.Timedelta(days=14)] if len(auto) else auto
+    nuevas = d[(d["creado_por"] == AUTOMATICO) & (_fechas(d["creado_el"]) >= pd.Timestamp(ctx["hoy"]) - pd.Timedelta(days=14))]
+    if hechos or len(auto) or len(nuevas):
+        with st.expander(f"Cargado solo desde Facturación VMR y la Agenda ({len(auto) + len(nuevas)} en 14 días)",
+                         expanded=bool(hechos)):
+            pac = dict(zip(d["id"], d["paciente"]))
+            filas = [{"Fecha": fmt_fecha(r["fecha"]), "Paciente": pac.get(r["registro_id"], ""), "Qué": r["tipo"],
+                      "Detalle": r["detalle"]} for _, r in auto.iterrows()]
+            filas += [{"Fecha": fmt_fecha(r["fecha_crio"]), "Paciente": r["paciente"], "Qué": "Crio nueva",
+                       "Detalle": r["revisar"]} for _, r in nuevas.iterrows()]
+            st.dataframe(pd.DataFrame(filas), hide_index=True, use_container_width=True)
     if r["vencidas"] and ctx["tarifa"]:
         _bloque_deuda(st, d, "cr_hoy_deuda")
     prox = d[(d["_situacion"] == POR_VENCER) & (d["_dias"] <= 30)].sort_values("_dias")
@@ -1567,6 +1898,9 @@ def _avisos(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
                                 label_visibility="collapsed") or "Una por una"
     nombre = filtro.split(" (")[0]
     cola = urg if nombre == "Urgentes" else cola_total[cola_total["_etapa"] == nombre]
+    av = avance_hoy(d, ctx["raw_mov"], ctx["hoy"])
+    if av["hechos"]:
+        st.caption(f"Hoy: {av['hechos']} paciente(s) avisada(s) · quedan {len(urg)} urgentes")
     if cola.empty:
         viejas = int((cola_total["_etapa"] == DEUDA).sum()) if len(cola_total) else 0
         st.success("No hay avisos urgentes para hoy." + (f" Quedan {viejas} deudas viejas en «Deuda»." if viejas else
@@ -1597,7 +1931,7 @@ def _avisos(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
 
 
 def _avisos_lista(st: Any, cola: pd.DataFrame, ctx: dict[str, Any]) -> None:
-    msj = [mensaje_aviso(f, ctx["tarifa"], ctx["hoy"], ctx["textos"]) for _, f in cola.iterrows()]
+    msj = [mensaje_aviso(f, ctx["tarifa"], ctx["hoy"], ctx["textos"]) for _, f in cola.iterrows()]  # con datos de pago
     vista = pd.DataFrame({
         "Paciente": cola["paciente"].values, "Etapa": cola["_etapa"].values,
         "Vence": cola["_hasta"].dt.strftime("%d/%m/%Y").fillna("").values,
@@ -1623,8 +1957,10 @@ def _avisos_lista(st: Any, cola: pd.DataFrame, ctx: dict[str, Any]) -> None:
                 zip(cola["id"], cola["_etapa"], cola["_hasta"])}
         nuevo = ctx["raw_mov"]
         for id_ in ids:
-            nuevo = registrar_aviso(nuevo, [id_], usuario=ctx["usuario"], medio=medio, resultado=ENVIADO,
-                                    proximo=prox.get(id_), detalle=f"Aviso: {cola.set_index('id').loc[id_, '_etapa'].lower()}")
+            f_ = cola.set_index("id").loc[id_]
+            todas = [id_] + [i for i in crios_de(ctx["d"], {**f_.to_dict(), "id": id_})["id"] if i != id_]
+            nuevo = registrar_aviso(nuevo, todas, usuario=ctx["usuario"], medio=medio, resultado=ENVIADO,
+                                    proximo=prox.get(id_), detalle=f"Aviso: {f_['_etapa'].lower()}")
         _guardar(st, ctx, [(TABLA_MOV, nuevo)], f"{len(ids)} aviso(s) registrados.")
 
 
@@ -1645,6 +1981,15 @@ def _cabecera(st: Any, f: pd.Series, extra: str = "") -> None:
              ("Último aviso", ult)]
     if pd.notna(f["_proximo"]) and pd.notna(f["_ult_aviso"]) and f["_proximo"] > f["_ult_aviso"]:
         datos.append(("Volver a escribir", fmt_fecha(f["_proximo"])))
+    ubic = " · ".join(f"{k} {v}" for k, v in (("Tanque", f.get("tanque", "")), ("Canister", f.get("canister", "")),
+                                               ("Goblet", f.get("goblet", ""))) if v)
+    if ubic or f.get("pajuelas"):
+        datos.append(("Ubicación", ubic + (f" · {f['pajuelas']}" if f.get("pajuelas") else "")))
+    emb = " · ".join(v for v in (f.get("dia", ""), f.get("calidad", ""), f.get("pgt_resultado", "")) if v)
+    if emb:
+        datos.append(("Embriología", emb))
+    if pd.notna(f.get("_ult_control", pd.NaT)):
+        datos.append(("Último control", f"{f['_ult_control']:%d/%m/%Y} · {f['_control']}"))
     st.markdown(
         f'<div class="cr-f"><h3>{_e(f["paciente"])}{(" / " + _e(f["pareja"])) if f["pareja"] else ""}'
         f'<span class="cr-b {_CLASE.get(sit, "gr")}">{_e(sit)}</span>'
@@ -1663,7 +2008,14 @@ def _tarjeta_aviso(st: Any, f: pd.Series, ctx: dict[str, Any], key: str, en_cola
     etapa = f["_etapa"] or (VENCIDO if f["_situacion"] == VENCIDA else AVISO)
     etapa = st.segmented_control("Mensaje", ETAPAS, default=etapa, key=f"{key}_et",
                                  help="Se elige solo según el vencimiento; podés usar otro.") or etapa
-    texto = st.text_area("Mensaje", value=armar_mensaje(f, ctx["textos"][etapa], ctx["tarifa"], ctx["hoy"]),
+    otras = crios_de(ctx["d"], f).iloc[1:] if "d" in ctx else pd.DataFrame()
+    if len(otras):
+        st.caption("También tiene: " + " · ".join(
+            f"{t.lower()} del {fc:%d/%m/%Y} ({s_})" if pd.notna(fc) else f"{t.lower()} ({s_})"
+            for t, fc, s_ in zip(otras["tipo"], otras["_fecha_crio"], otras["_situacion"]))
+            + ". El aviso queda registrado en todas.")
+    texto = st.text_area("Mensaje", value=armar_mensaje(f, ctx["textos"][etapa], ctx["tarifa"], ctx["hoy"],
+                                                         ctx["textos"].get(DATOS_PAGO, "")),
                          height=150, key=f"{key}_txt_{etapa}", label_visibility="collapsed")
     wa, ml = link_whatsapp(f["telefono"], texto), link_mail(f["mail"], texto)
     tel = re.sub(r"\D", "", _txt(f["telefono"]).split("/")[0])
@@ -1697,7 +2049,8 @@ def _tarjeta_aviso(st: Any, f: pd.Series, ctx: dict[str, Any], key: str, en_cola
         st.warning("Queda en «Contacto a corregir» hasta que se cambie el teléfono o el mail.")
     etiqueta = "Guardar y seguir" if en_cola else "Guardar aviso"
     if st.button(etiqueta, type="primary", key=f"{key}_ok", icon=":material/done:", use_container_width=en_cola):
-        nuevo = registrar_aviso(ctx["raw_mov"], [f["id"]], usuario=ctx["usuario"], medio=medio, resultado=res,
+        ids = [f["id"]] + (list(otras["id"]) if len(otras) else [])
+        nuevo = registrar_aviso(ctx["raw_mov"], ids, usuario=ctx["usuario"], medio=medio, resultado=res,
                                 proximo=prox, detalle=" · ".join(t for t in (f"Aviso: {etapa.lower()}", nota) if t))
         pestanas: list[tuple[str, pd.DataFrame | None]] = [(TABLA_MOV, nuevo)]
         if res == BAJA_RES:
@@ -1709,12 +2062,18 @@ def _tarjeta_aviso(st: Any, f: pd.Series, ctx: dict[str, Any], key: str, en_cola
 
 
 def _pacientes(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
-    c1, c2, c3 = st.columns([3, 2, 2])
+    c1, c2, c3, c0 = st.columns([3, 2, 1.4, 1.6])
     q = c1.text_input("Buscar paciente", key="cr_pa_q", placeholder="Buscar paciente: nombre, DNI, teléfono…",
                       label_visibility="collapsed", icon=":material/search:")
     sits = (["Todas", AL_DIA, POR_VENCER, VENCIDA] + [f"Vencida · {t}" for t in TIPOS_DEUDA]
-            + [SIN_DATOS, BAJA_PEND, FINALIZADA, "Contacto a corregir", "A revisar"])
+            + [SIN_DATOS, BAJA_PEND, FINALIZADA, "Contacto a corregir", "A revisar", "Protocolo pendiente",
+               "No encontradas en el tanque", "Sin ubicación", "Duplicados"])
     sit = c2.selectbox("Situación", sits, key="cr_pa_sit", label_visibility="collapsed")
+    vista_modo = c0.segmented_control("Ver", ["Por paciente", "Por crio"], default="Por paciente", key="cr_pa_modo",
+                                      label_visibility="collapsed") or "Por paciente"
+    if sit == "Duplicados":
+        _duplicados(st, d, ctx)
+        return
     anios = sorted({int(a) for a in d["_anio"] if a}, reverse=True)
     anio = c3.selectbox("Año de crio", ["Todos los años"] + anios, key="cr_pa_anio", label_visibility="collapsed")
     x = _filtro_tipo(st, d, "cr_pa_tipo")
@@ -1729,11 +2088,32 @@ def _pacientes(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
         x = x[x["_revisar"] & (x["_situacion"] != FINALIZADA)]
     elif sit.startswith("Vencida · "):
         x = x[x["_deuda_tipo"] == sit.split(" · ", 1)[1]]
+    elif sit == "Protocolo pendiente":
+        x = x[x["_protocolo"] != ""]
+    elif sit == "No encontradas en el tanque":
+        x = x[x["_no_encontrado"]]
+    elif sit == "Sin ubicación":
+        x = x[(x["tanque"] == "") & (x["_situacion"] != FINALIZADA)]
     elif sit != "Todas":
         x = x[x["_situacion"] == sit]
     if anio != "Todos los años":
         x = x[x["_anio"] == anio]
     x = x.sort_values(["_fecha_crio", "_orden"], ascending=[False, True], na_position="last")
+    if vista_modo == "Por paciente":
+        pp = por_paciente(x).sort_values(["_sit_rank", "_deuda"], ascending=[True, False])
+        if sit == "Protocolo pendiente":
+            paso = dict(zip(x["_pkey"], x["_protocolo"]))
+            pp["Protocolo"] = pp["_pkey"].map(paso)
+        vista_p = pp.drop(columns=["_pkey", "_id", "_deuda", "_sit_rank"])
+        st.caption(f"{len(pp)} pacientes · {len(x)} crios"
+                   + (f" · deben {dinero(float(x['_deuda'].sum()))}" if x["_deuda"].sum() else "")
+                   + " · tocá una fila para abrir su historial")
+        ev = st.dataframe(vista_p, hide_index=True, use_container_width=True, on_select="rerun",
+                          selection_mode="single-row", key="cr_pa_tabla_p", height=min(36 * (len(vista_p) + 1) + 4, 420))
+        sel = _seleccion(ev)
+        ids_sel = [pp.iloc[sel[0]]["_id"]] if sel and sel[0] < len(pp) else []
+        _abrir_desde_lista(st, d, ctx, ids_sel, x, q)
+        return
     vista = pd.DataFrame({
         "Paciente": (x["paciente"] + x["pareja"].map(lambda p: f" / {p}" if p else "")).values,
         "Tipo": x["tipo"].values,
@@ -1767,12 +2147,17 @@ def _pacientes(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     ev = st.dataframe(estilo, hide_index=True, use_container_width=True, on_select="rerun", selection_mode="single-row",
                       key="cr_pa_tabla", height=min(36 * (len(vista) + 1) + 4, 420))
     sel = _seleccion(ev)
+    _abrir_desde_lista(st, d, ctx, [x.iloc[sel[0]]["id"]] if sel and sel[0] < len(x) else [], x, q)
+
+
+def _abrir_desde_lista(st: Any, d: pd.DataFrame, ctx: dict[str, Any], ids_sel: list[str], x: pd.DataFrame,
+                       q: str) -> None:
     abrir = st.session_state.pop("cr_reabrir", None)
     elegido = ""
-    if sel and sel[0] < len(x):
-        elegido = x.iloc[sel[0]]["id"]
-    elif q and len(x) == 1:  # la búsqueda dejó una sola
-        elegido = x.iloc[0]["id"]
+    if ids_sel:
+        elegido = ids_sel[0]
+    elif q and x["_pkey"].nunique() == 1 and len(x):  # la búsqueda dejó una sola paciente
+        elegido = crios_de(d, x.iloc[0], solo_vivas=False).iloc[0]["id"]
     if elegido:
         st.session_state["cr_ficha"] = elegido
         if st.session_state.get("cr_pa_ult") != elegido:  # recién elegida: se abre su ficha
@@ -1792,12 +2177,54 @@ def _pacientes(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
         _ventana_ficha(st, d, d[d["id"] == abrir].iloc[0], ctx)
 
 
+def _duplicados(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
+    dup = ctx["duplicados"]
+    if not dup:
+        st.success("No hay posibles duplicados.")
+        return
+    por_id = d.set_index("id")
+    for a, b, motivo in dup[:30]:
+        fa, fb = por_id.loc[a], por_id.loc[b]
+        with st.container(border=True):
+            st.markdown(f"**{motivo}**")
+            c1, c2 = st.columns(2)
+            for col, fx_ in ((c1, fa), (c2, fb)):
+                col.markdown(f"{_e(fx_['paciente'])}{(' / ' + _e(fx_['pareja'])) if fx_['pareja'] else ''}  \n"
+                             f"{_e(fx_['tipo'])} · crio {_e(fmt_fecha(fx_['fecha_crio']) or '—')} · "
+                             f"{_e(fx_['cantidad'] or '?')} · {_e(fx_['obra_social'] or '—')} · DNI {_e(fx_['dni'] or '—')}")
+            b1, b2, b3 = st.columns(3)
+            opciones = []
+            if "dos veces" in motivo:
+                opciones.append(("duplicada", "Es la misma crio (dar de baja la 2.ª)", b1))
+            else:
+                opciones.append(("mismo nombre", "Es la misma paciente (unificar nombre)", b1))
+            opciones.append(("distintas", "Son distintas", b2))
+            for decision, etiqueta, col in opciones:
+                if col.button(etiqueta, key=f"cr_dup_{decision}_{a}_{b}", use_container_width=True):
+                    x, m, err = resolver_duplicado(ctx["leer"](TABLA), ctx["raw_mov"], a, b, decision, usuario=ctx["usuario"])
+                    if err:
+                        st.error(err)
+                    else:
+                        _guardar(st, ctx, [(TABLA, x), (TABLA_MOV, m)], "Listo.")
+    if len(dup) > 30:
+        st.caption(f"Y {len(dup) - 30} más: aparecen a medida que se resuelven estos.")
+
+
 def _ventana_ficha(st: Any, d: pd.DataFrame, f: pd.Series, ctx: dict[str, Any]) -> None:
     """La ficha completa de la paciente en una ventana: historia, avisar, cobrar, usos y datos."""
     c = {**ctx, "dialogo_id": f["id"]}
 
     def cuerpo() -> None:
-        _ficha(st, d, f, c)
+        todas = crios_de(d, f, solo_vivas=False)
+        g = f
+        if len(todas) > 1:  # todas las crios de la paciente en la misma ventana
+            et = {i: f"{t} · {fc:%d/%m/%Y}" if pd.notna(fc) else t for i, t, fc in
+                  zip(todas["id"], todas["tipo"], todas["_fecha_crio"])}
+            elegida = st.segmented_control("Crio", list(et), default=f["id"], format_func=lambda i: et[i],
+                                           key=f"cr_vf_sel_{f['id']}", label_visibility="collapsed") or f["id"]
+            g = todas[todas["id"] == elegida].iloc[0]
+            c["dialogo_id"] = g["id"]
+        _ficha(st, d, g, c)
 
     titulo = f["paciente"] + (f" / {f['pareja']}" if f["pareja"] else "")
     try:
@@ -1810,17 +2237,21 @@ def _ventana_ficha(st: Any, d: pd.DataFrame, f: pd.Series, ctx: dict[str, Any]) 
 def _ficha(st: Any, d: pd.DataFrame, f: pd.Series, ctx: dict[str, Any]) -> None:
     mov = normalizar_mov(ctx["raw_mov"])
     mv = mov[mov["registro_id"] == f["id"]]
-    otras = d[(d["id"] != f["id"]) & (d["paciente"] == f["paciente"]) & (d["paciente"] != "")]
+    otras = crios_de(d, f, solo_vivas=False).iloc[1:] if "_pkey" in d.columns else d.iloc[0:0]
     _cabecera(st, f)
     if f["revisar"]:
         st.warning(f"Revisar de la planilla: {f['revisar']}.")
     if f["_corregir"]:
         st.warning("Contacto a corregir: " + ("el último aviso dio «dato equivocado»." if f["_ult_resultado"] == EQUIVOCADO
                                                else "no tiene teléfono ni mail válidos.") + " Cambialo en «Datos».")
-    if len(otras):
+    if f.get("_protocolo"):
+        st.warning(f"Protocolo de mora: toca «{f['_protocolo']}» (pestaña «Usos y estado»).")
+    if f["_no_encontrado"]:
+        st.error("En el último control de tanque no se encontró. Revisar con embriología.")
+    if len(otras) and not ctx.get("dialogo_id"):
         st.info("Tiene otra(s) crio(s): " + " · ".join(
             f"{t} {fc:%d/%m/%Y}" if pd.notna(fc) else t for t, fc in zip(otras["tipo"], otras["_fecha_crio"])))
-    tabs = st.tabs(["Historia", "Avisar", "Cobrar", "Usos y estado", "Datos"])
+    tabs = st.tabs(["Historia", "Avisar", "Cobrar", "Usos y estado", "Documentos", "Datos"])
     with tabs[0]:
         _historia(st, f, mv, ctx)
     with tabs[1]:
@@ -1830,12 +2261,128 @@ def _ficha(st: Any, d: pd.DataFrame, f: pd.Series, ctx: dict[str, Any]) -> None:
     with tabs[3]:
         _usar(st, f, d, ctx)
     with tabs[4]:
+        _documentos(st, f, mv, ctx)
+    with tabs[5]:
         _editar(st, f, ctx)
+
+
+def _documentos(st: Any, f: pd.Series, mv: pd.DataFrame, ctx: dict[str, Any]) -> None:
+    """Consentimientos y otros papeles de la crio (PDF en la carpeta de Drive de Vitae)."""
+    docs = mv[(mv["tipo"] == DOCUMENTO) & (mv["estado"] != ANULADO)]
+    for _, m in docs.iterrows():
+        c1, c2 = st.columns([4, 1])
+        c1.markdown(f"**{_e(m['detalle'])}** · {_e(fmt_fecha(m['fecha']))} · {_e(m['usuario'])}")
+        if m["ref"]:
+            c2.link_button("Abrir", m["ref"], icon=":material/open_in_new:", use_container_width=True)
+    if docs.empty:
+        st.caption("Todavía no tiene documentos.")
+    k = f"cr_doc_{f['id']}"
+    nombre = st.text_input("Nombre del documento", key=f"{k}_n", placeholder="Consentimiento de criopreservación…")
+    arch = st.file_uploader("PDF", type=["pdf"], key=f"{k}_a")
+    link = st.text_input("…o el link si ya está en Drive", key=f"{k}_l", placeholder="https://drive.google.com/…")
+    if st.button("Guardar documento", key=f"{k}_ok", icon=":material/upload_file:"):
+        url = _txt(link)
+        if arch is not None and not url:
+            try:
+                from vitae.core import drive
+                from vitae.core.config import _secret
+
+                carpeta = str(_secret("CRIO_DRIVE_CARPETA", "") or "")
+                nom = f"{f['paciente']} - {nombre or arch.name} - {ctx['hoy']:%Y%m%d}.pdf".replace("/", "-")
+                url = drive.subir(nom, arch.getvalue(), carpeta)
+            except Exception as exc:
+                st.error(f"No pude subirlo a Drive: {exc}")
+                return
+        nuevo, err = agregar_documento(ctx["raw_mov"], f["id"], usuario=ctx["usuario"],
+                                       nombre=nombre or (arch.name if arch is not None else ""), link=url)
+        if err:
+            st.error(err)
+        else:
+            _guardar(st, ctx, [(TABLA_MOV, nuevo)], "Documento guardado.")
+
+
+def _tanques(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
+    """Dónde está cada crio y el control con embriología: se recorre un tanque y se marca lo que está."""
+    vivas = d[d["_situacion"] != FINALIZADA]
+    t = vivas.assign(_t=vivas["tanque"].map(lambda v: _txt(v) or "Sin ubicación"))
+    resumen_t = (t.groupby("_t").agg(Crios=("id", "count"), Unidades=("_cantidad", "sum"),
+                                     Controladas=("_ult_control", lambda s_: int(s_.notna().sum())),
+                                     No_encontradas=("_no_encontrado", "sum"),
+                                     Ultimo=("_ult_control", "max")).reset_index()
+                 .rename(columns={"_t": "Tanque", "No_encontradas": "No encontradas", "Ultimo": "Último control"}))
+    resumen_t["Unidades"] = resumen_t["Unidades"].fillna(0).astype(int)
+    resumen_t["Último control"] = resumen_t["Último control"].dt.strftime("%d/%m/%Y").fillna("")
+    st.dataframe(resumen_t, hide_index=True, use_container_width=True)
+    opciones = list(resumen_t["Tanque"])
+    tanque = st.selectbox("Tanque para controlar o ubicar", opciones, key="cr_tq_sel",
+                          index=opciones.index("Sin ubicación") if "Sin ubicación" in opciones else 0)
+    x = t[t["_t"] == tanque].sort_values(["canister", "goblet", "paciente"])
+    if x.empty:
+        return
+    ed_base = pd.DataFrame({"Está": [True] * len(x), "Paciente": x["paciente"].values, "Tipo": x["tipo"].values,
+                            "Cant.": [("" if pd.isna(c) else int(c)) for c in x["_quedan"].fillna(x["_cantidad"])],
+                            "Crio": x["_fecha_crio"].dt.strftime("%d/%m/%Y").fillna("").values,
+                            "Tanque": x["tanque"].values, "Canister": x["canister"].values, "Goblet": x["goblet"].values,
+                            "Pajuelas": x["pajuelas"].values,
+                            "Último control": x["_ult_control"].dt.strftime("%d/%m/%Y").fillna("").values})
+    cc = st.column_config
+    ed = st.data_editor(ed_base, hide_index=True, use_container_width=True, num_rows="fixed", key=f"cr_tq_ed_{tanque}",
+                        disabled=["Paciente", "Tipo", "Cant.", "Crio", "Último control"],
+                        column_config={"Está": cc.CheckboxColumn("Está", help="Destildá lo que no se encontró")})
+    c1, c2, c3 = st.columns([2, 3, 2])
+    fecha_c = c1.date_input("Fecha del control", value=ctx["hoy"], format="DD/MM/YYYY", key="cr_tq_f")
+    nota = c2.text_input("Quién controló / nota", key="cr_tq_n", placeholder="Embriología: …")
+    con_control = c3.toggle("Registrar el control", value=tanque != "Sin ubicación", key=f"cr_tq_ctl_{tanque}",
+                            help="Si sólo cargás ubicaciones, dejalo apagado.")
+    if st.button("Guardar", type="primary", key="cr_tq_ok", icon=":material/inventory:"):
+        x_raw, m = normalizar(ctx["leer"](TABLA)), ctx["raw_mov"]
+        cambios = 0
+        for (_, fila), (_, e) in zip(x.iterrows(), ed.iterrows()):
+            nuevos = {c: _txt(e[col]) for c, col in (("tanque", "Tanque"), ("canister", "Canister"),
+                                                     ("goblet", "Goblet"), ("pajuelas", "Pajuelas"))}
+            if any(nuevos[c] != fila[c] for c in nuevos):
+                x2, m2, err = editar(x_raw, m, fila["id"], nuevos, usuario=ctx["usuario"])
+                if not err:
+                    x_raw, m = x2, m2
+                    cambios += 1
+        if con_control:
+            m = registrar_control(m, {i: (ESTA if bool(e["Está"]) else NO_ESTA) for i, (_, e) in zip(x["id"], ed.iterrows())},
+                                  usuario=ctx["usuario"], tanque="" if tanque == "Sin ubicación" else tanque,
+                                  nota=nota, fecha_=fecha_c)
+        no = int((~ed["Está"].astype(bool)).sum()) if con_control else 0
+        _guardar(st, ctx, [(TABLA, x_raw if cambios else None), (TABLA_MOV, m)],
+                 ("Control guardado" + (f": {no} no encontrada(s)" if no else "") if con_control else "Ubicaciones guardadas")
+                 + (f" · {cambios} ubicación(es) cambiada(s)." if cambios else "."))
 
 
 def _configuracion(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     st.markdown("##### Valor del mantenimiento")
     _valor(st, d, ctx)
+    st.markdown("##### Datos para pagar")
+    with st.form("cr_dp"):
+        dp = st.text_input("Van en los mensajes", value=ctx["textos"].get(DATOS_PAGO, ""),
+                           placeholder="Alias VITAE.CRIO · CBU 000… · titular Vitae Medicina Reproductiva")
+        if st.form_submit_button("Guardar datos para pagar"):
+            x, n = guardar_plantillas(ctx["leer"](TABLA_MENSAJES), {DATOS_PAGO: dp}, ctx["usuario"])
+            if n:
+                _guardar(st, ctx, [(TABLA_MENSAJES, x)], "Datos para pagar guardados.")
+            else:
+                st.info("No hay cambios.")
+    st.markdown("##### Protocolo de mora")
+    pasos = ctx["pasos"]
+    base = (pd.DataFrame({"Paso": pasos["paso"], "Días": pasos["_dias"], "Detalle": pasos["detalle"]}) if len(pasos)
+            else pd.DataFrame(columns=["Paso", "Días", "Detalle"]))
+    cc = st.column_config
+    ed = st.data_editor(base, num_rows="dynamic", hide_index=True, use_container_width=True, key="cr_proto_ed",
+                        column_config={"Paso": cc.TextColumn("Paso", required=True),
+                                       "Días": cc.NumberColumn("Días de vencida", min_value=0, step=30),
+                                       "Detalle": cc.TextColumn("Detalle")})
+    c1, c2 = st.columns(2)
+    if c1.button("Guardar protocolo", key="cr_proto_ok", type="primary"):
+        _guardar(st, ctx, [(TABLA_PROTOCOLO, guardar_protocolo(ed, ctx["usuario"]))], "Protocolo guardado.")
+    if not len(pasos) and c2.button("Usar los pasos sugeridos", key="cr_proto_sug"):
+        sug = pd.DataFrame([{"Paso": p_, "Días": d_, "Detalle": t_} for p_, d_, t_ in PROTOCOLO_SUGERIDO])
+        _guardar(st, ctx, [(TABLA_PROTOCOLO, guardar_protocolo(sug, ctx["usuario"]))], "Protocolo cargado.")
     st.markdown("##### Mensajes a las pacientes")
     st.caption("Campos que se completan solos: " + " · ".join(f"{k} = {v}" for k, v in CAMPOS_MENSAJE.items()))
     ejemplo = d[d["_etapa"] != ""].head(1)
@@ -1850,7 +2397,8 @@ def _configuracion(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
         with st.expander("Cómo queda con una paciente"):
             for e in ETAPAS:
                 st.markdown(f"**{e}**")
-                st.write(armar_mensaje(ejemplo.iloc[0], ctx["textos"][e], ctx["tarifa"], ctx["hoy"]))
+                st.write(armar_mensaje(ejemplo.iloc[0], ctx["textos"][e], ctx["tarifa"], ctx["hoy"],
+                                       ctx["textos"].get(DATOS_PAGO, "")))
     if ok or base:
         x, n = guardar_plantillas(ctx["leer"](TABLA_MENSAJES), dict(MENSAJES_BASE) if base else nuevos, ctx["usuario"])
         if not n:
@@ -1998,14 +2546,34 @@ def _usar(st: Any, f: pd.Series, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     cant = c2.number_input("Cantidad", min_value=1, value=1, step=1, key=f"{k}_c",
                            max_value=int(quedan) if pd.notna(quedan) and quedan >= 1 else None)
     fecha_ = c3.date_input("Fecha", value=ctx["hoy"], format="DD/MM/YYYY", key=f"{k}_f")
-    det = st.text_input("Detalle", key=f"{k}_d", placeholder="TEC del…, destino del traslado…")
+    c_r, c_d = st.columns([2, 3])
+    res = c_r.selectbox("Resultado", [""] + RESULTADOS_USO, key=f"{k}_r") if tipo == DESCONGELAMIENTO else ""
+    det = c_d.text_input("Detalle", key=f"{k}_d", placeholder="TEC del…, destino del traslado…")
     if st.button("Registrar", key=f"{k}_ok", type="primary"):
         nuevo, err = registrar_uso(ctx["raw_mov"], d, f["id"], usuario=ctx["usuario"], tipo=tipo, fecha_=fecha_,
-                                   cantidad=cant, detalle=det)
+                                   cantidad=cant, detalle=det, resultado=res)
         if err:
             st.error(err)
         else:
             _guardar(st, ctx, [(TABLA_MOV, nuevo)], f"{tipo} registrado.")
+    pasos = ctx.get("pasos")
+    if pasos is not None and len(pasos) and f["_situacion"] == VENCIDA:
+        st.divider()
+        mov = normalizar_mov(ctx["raw_mov"])
+        hechos = mov[(mov["registro_id"] == f["id"]) & (mov["tipo"] == PROTOCOLO) & (mov["estado"] != ANULADO)]
+        hechos_por = dict(zip(hechos["resultado"], hechos["fecha"]))
+        vencida = -int(f["_dias"]) if pd.notna(f["_dias"]) else 0
+        st.markdown("**Protocolo de mora**")
+        for paso, di, det_p in zip(pasos["paso"], pasos["_dias"], pasos["detalle"]):
+            hecho = hechos_por.get(paso)
+            estado_p = (f"✅ hecho el {fmt_fecha(hecho)}" if hecho else ("⏰ toca ahora" if vencida >= di
+                                                                       else f"a los {di} días de vencida"))
+            c_a, c_b = st.columns([4, 1])
+            c_a.markdown(f"{_e(paso)} · {estado_p}" + (f"  \n<small>{_e(det_p)}</small>" if det_p else ""),
+                         unsafe_allow_html=True)
+            if not hecho and vencida >= di and c_b.button("Hecho", key=f"{k}_pr_{paso}", use_container_width=True):
+                nuevo = registrar_protocolo(ctx["raw_mov"], f["id"], paso, usuario=ctx["usuario"])
+                _guardar(st, ctx, [(TABLA_MOV, nuevo)], f"«{paso}» registrado.")
     st.divider()
     c4, c5 = st.columns([2, 3])
     estado = c4.selectbox("Estado", ESTADOS, index=ESTADOS.index(f["estado"]) if f["estado"] in ESTADOS else 0,
@@ -2054,11 +2622,23 @@ def _editar(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
         tel = c11.text_input("Teléfono", value=f["telefono"])
         mail = c12.text_input("Mail", value=f["mail"])
         obs = st.text_area("Observaciones", value=f["observaciones"], height=80)
+        st.markdown("**Ubicación y embriología**")
+        u1, u2, u3, u4 = st.columns(4)
+        tq = u1.text_input("Tanque", value=f["tanque"])
+        cn = u2.text_input("Canister", value=f["canister"])
+        gb = u3.text_input("Goblet", value=f["goblet"])
+        pj = u4.text_input("Pajuelas / varillas", value=f["pajuelas"])
+        e1, e2, e3 = st.columns(3)
+        dia = e1.text_input("Día de desarrollo", value=f["dia"], placeholder="D5, D6…")
+        cal = e2.text_input("Calidad", value=f["calidad"], placeholder="4AA, 3BB…")
+        pgr = e3.text_input("Resultado PGT", value=f["pgt_resultado"], placeholder="Euploide, mosaico…")
         if st.form_submit_button("Guardar cambios", type="primary"):
             x, m, err = editar(ctx["leer"](TABLA), ctx["raw_mov"], f["id"],
                                {"tipo": tipo, "fecha_crio": fc, "cantidad": cant, "paciente": pac, "pareja": par,
                                 "dni": dni, "medico": med, "pgta": pgta, "obra_social": os_, "primer_anio": pa,
-                                "telefono": tel, "mail": mail, "observaciones": obs}, usuario=ctx["usuario"])
+                                "telefono": tel, "mail": mail, "observaciones": obs, "tanque": tq, "canister": cn,
+                                "goblet": gb, "pajuelas": pj, "dia": dia, "calidad": cal, "pgt_resultado": pgr},
+                               usuario=ctx["usuario"])
             if err:
                 st.info(err)
             else:
@@ -2080,7 +2660,15 @@ def _historia(st: Any, f: pd.Series, mv: pd.DataFrame, ctx: dict[str, Any]) -> N
             txt = (f"<b>{_e(t)}</b> · {_e(m['forma'])} {_e(imp)} · cubre {_e(fmt_fecha(de))} al "
                    f"{_e(fmt_fecha(ha))}" + (f" · recibo N° {_e(m['numero_recibo'])}" if m["numero_recibo"] else ""))
         elif t in USOS:
-            txt = f"<b>{_e(t)}</b> · {_e(m['cantidad'])} {_e(unidad(f['tipo'], numero(m['cantidad'])))}"
+            txt = (f"<b>{_e(t)}</b> · {_e(m['cantidad'])} {_e(unidad(f['tipo'], numero(m['cantidad'])))}"
+                   + (f" · {_e(m['resultado'])}" if m["resultado"] else ""))
+        elif t == CONTROL:
+            txt = f"<b>Control de tanque</b> · {_e(m['resultado'])}"
+        elif t == DOCUMENTO:
+            txt = (f'<b>Documento</b> · <a href="{_e(m["ref"])}" target="_blank">{_e(m["detalle"])}</a>'
+                   if m["ref"] else f"<b>Documento</b> · {_e(m['detalle'])}")
+        elif t == PROTOCOLO:
+            txt = f"<b>Protocolo</b> · {_e(m['resultado'])}"
         elif t == CONTACTO:
             txt = f"<b>Aviso</b> · {_e(m['medio'])}" + (f" · {_e(m['resultado'])}" if m["resultado"] else "") + (
                 f" · volver a escribir el {_e(fmt_fecha(m['proximo']))}" if m["proximo"] else "")
@@ -2088,7 +2676,7 @@ def _historia(st: Any, f: pd.Series, mv: pd.DataFrame, ctx: dict[str, Any]) -> N
             txt = f"<b>Vencimiento corregido</b> · cubierta hasta {_e(fmt_fecha(m['hasta']))}"
         else:
             txt = f"<b>{_e(t)}</b>"
-        if m["detalle"]:
+        if m["detalle"] and t != DOCUMENTO:
             txt += f" · {_e(m['detalle'])}"
         if m["estado"] == ANULADO:
             txt += f" · ANULADO ({_e(m['motivo_anulacion'])})"
@@ -2174,10 +2762,20 @@ def _nueva(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
         tel = c11.text_input("Teléfono")
         mail = c12.text_input("Mail")
         obs = st.text_area("Observaciones", height=70)
+        u1, u2, u3, u4 = st.columns(4)
+        tq = u1.text_input("Tanque")
+        cn = u2.text_input("Canister")
+        gb = u3.text_input("Goblet")
+        pj = u4.text_input("Pajuelas / varillas")
+        e1, e2, e3 = st.columns(3)
+        dia = e1.text_input("Día de desarrollo", placeholder="D5, D6…")
+        cal = e2.text_input("Calidad", placeholder="4AA, 3BB…")
+        pgr = e3.text_input("Resultado PGT", placeholder="Euploide…")
         if st.form_submit_button("Guardar", type="primary"):
             x, id_, err = alta(ctx["leer"](TABLA), usuario=ctx["usuario"], tipo=tipo, fecha_crio=fc, paciente=pac,
                                cantidad=cant, obra_social=os_, primer_anio=pa, pareja=par, dni=dni, medico=med,
-                               pgta=pgta, telefono=tel, mail=mail, observaciones=obs)
+                               pgta=pgta, telefono=tel, mail=mail, observaciones=obs, tanque=tq, canister=cn,
+                               goblet=gb, pajuelas=pj, dia=dia, calidad=cal, pgt_resultado=pgr)
             if err:
                 st.error(err)
             else:
@@ -2187,6 +2785,22 @@ def _nueva(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
 
 def _analisis(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     x = _filtro_tipo(st, d, "cr_an_tipo")
+    ren = renovacion(x, ctx["raw_mov"], ctx["hoy"])
+    rec = recuperado_por_mes(x, ctx["raw_mov"])
+    vm_ = vencimientos_por_mes(x, ctx["hoy"])
+    _kpis(st, [
+        ("Renovación", f"{ren['pct']:.0f}%" if ren["pct"] is not None else "—",
+         f"{ren['renovaron']} de {ren['vencieron']} vencimientos del último año, dentro de 60 días", ""),
+        ("Deuda recuperada", dinero(float(rec["Pesos"].sum())) if len(rec) else dinero(0),
+         f"{int(rec['Pagos'].sum()) if len(rec) else 0} pagos de mantenimientos vencidos", "ok" if len(rec) else ""),
+        ("Próximos 12 meses", f"{int(vm_['Vencen'].sum())} vencimientos",
+         (f"{dinero(vm_['Vencen'].sum() * ctx['tarifa'])} al valor de hoy" if ctx["tarifa"] else ""), ""),
+    ])
+    if len(rec):
+        st.markdown("##### Deuda recuperada por mes")
+        st.bar_chart(pd.DataFrame({"Pesos": rec["Pesos"].values},
+                                  index=pd.DatetimeIndex([pd.Period(m_, freq="M").to_timestamp() for m_ in rec["_mes"]],
+                                                         name="Mes")), height=200, color="#2F7D4F")
     if (x["_situacion"] == VENCIDA).any() and ctx["tarifa"]:
         _bloque_deuda(st, x, "cr_an_deuda")
     pa = por_anio(x)
