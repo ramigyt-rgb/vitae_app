@@ -23,20 +23,32 @@ from vitae.core.helpers import leer_fechas_ar, money, nombre_mes_es
 TABLA_FACTURAS = "fm_facturas"
 TABLA_PAGOS = "fm_pagos"
 TABLA_PROFESIONALES = "fm_profesionales"
-TABLAS = (TABLA_FACTURAS, TABLA_PAGOS, TABLA_PROFESIONALES)
+TABLA_ARCA = "fm_arca"  # facturas emitidas y recibidas de cada profesional (Mis Comprobantes de su CUIT)
+TABLA_ADJUNTOS = "fm_adjuntos"  # índice de archivos (PDF de facturas, escaneos)
+TABLA_DATOS = "fm_adjuntos_datos"  # los archivos, partidos en celdas (vitae/core/archivos.py)
+TABLAS = (TABLA_FACTURAS, TABLA_PAGOS, TABLA_PROFESIONALES, TABLA_ARCA, TABLA_ADJUNTOS)
 
 CANALES = ["CMS", "Facturación propia", "OSDE", "OSPE"]
 ESTADOS = ["Pendiente de cobro", "Cobrada", "Anulada"]
 MEDIOS = ["Transferencia", "Efectivo", "Cheque", "Otro"]
 PORCENTAJE_DEFECTO = 5.0
 PROFESIONALES_INICIALES = ["Dr. Adrián Char", "Dra. Graciela Soler"]
+# El % del facturador corre desde las facturas de esa fecha (antes no se cobra). Se cambia en «Profesionales».
+PORCENTAJE_DESDE_INICIAL = {"Dra. Graciela Soler": "2026-12-01"}
 
 COL_FACTURAS = ["id", "profesional", "canal", "periodo", "fecha", "numero", "detalle", "importe", "porcentaje",
-                "estado", "fecha_cobro", "observaciones", "creado_en", "codigo", "obra_social", "valor", "cantidad"]
+                "estado", "fecha_cobro", "observaciones", "creado_en", "codigo", "obra_social", "valor", "cantidad",
+                "arca_id", "receptor"]
 CMS = "CMS"
 COL_PAGOS = ["id", "profesional", "fecha", "importe", "medio", "periodo", "comprobante", "observaciones", "creado_en"]
-COL_PROFESIONALES = ["id", "nombre", "cuit", "porcentaje", "activo", "observaciones"]
-COLUMNAS = {TABLA_FACTURAS: COL_FACTURAS, TABLA_PAGOS: COL_PAGOS, TABLA_PROFESIONALES: COL_PROFESIONALES}
+COL_PROFESIONALES = ["id", "nombre", "cuit", "porcentaje", "activo", "observaciones", "porcentaje_desde"]
+COL_ARCA = ["profesional", "id", "sentido", "fecha", "tipo_codigo", "tipo", "punto_venta", "numero", "numero_hasta",
+            "cae", "cuit", "doc_tipo", "doc_numero", "contraparte", "moneda", "tipo_cambio", "neto_gravado",
+            "no_gravado", "exento", "otros_tributos", "iva", "total", "origen", "importado_el", "importado_por"]
+COL_ADJUNTOS = ["id", "profesional", "ref_tipo", "ref_id", "tipo_doc", "nombre", "mime", "tamano", "desde", "hasta",
+                "partes", "comprimido", "huella", "estado", "creado_por", "creado_en"]
+COLUMNAS = {TABLA_FACTURAS: COL_FACTURAS, TABLA_PAGOS: COL_PAGOS, TABLA_PROFESIONALES: COL_PROFESIONALES,
+            TABLA_ARCA: COL_ARCA, TABLA_ADJUNTOS: COL_ADJUNTOS}
 
 
 # ---------------------------------------------------------------------------
@@ -124,18 +136,31 @@ def normalizar(df: pd.DataFrame | None, tabla: str) -> pd.DataFrame:
     x = x[(x[clave] != "") | (x["id"] != "")].reset_index(drop=True)
     sin_id = x["id"] == ""
     if sin_id.any():
-        pref = {TABLA_FACTURAS: "FM", TABLA_PAGOS: "PG", TABLA_PROFESIONALES: "PR"}[tabla]
+        pref = {TABLA_FACTURAS: "FM", TABLA_PAGOS: "PG", TABLA_PROFESIONALES: "PR", TABLA_ARCA: "AR",
+                TABLA_ADJUNTOS: "AD"}[tabla]
         x.loc[sin_id, "id"] = [nuevo_id(pref) for _ in range(int(sin_id.sum()))]
     return x
 
 
 def profesionales(df: pd.DataFrame | None) -> pd.DataFrame:
+    tenia_desde = isinstance(df, pd.DataFrame) and any(str(c).strip().lower() == "porcentaje_desde" for c in df.columns)
     x = normalizar(df, TABLA_PROFESIONALES)
     if x.empty:
         x = pd.DataFrame([{"id": nuevo_id("PR"), "nombre": n, "cuit": "", "porcentaje": str(PORCENTAJE_DEFECTO),
                            "activo": "true", "observaciones": ""} for n in PROFESIONALES_INICIALES])
         x = normalizar(x, TABLA_PROFESIONALES)
+    if not tenia_desde:  # la primera vez: la fecha desde la que corre el % (después se edita en Profesionales)
+        for i, n in x["nombre"].items():
+            if n in PORCENTAJE_DESDE_INICIAL and not x.at[i, "porcentaje_desde"]:
+                x.at[i, "porcentaje_desde"] = PORCENTAJE_DESDE_INICIAL[n]
     return x
+
+
+def desde_de(prof: pd.DataFrame | None, nombre: str) -> pd.Timestamp:
+    if prof is None or prof.empty:
+        return pd.NaT
+    m = prof[prof["nombre"] == nombre]
+    return pd.to_datetime(m.iloc[0]["porcentaje_desde"], errors="coerce") if len(m) else pd.NaT
 
 
 def nombres_activos(prof: pd.DataFrame) -> list[str]:
@@ -150,7 +175,9 @@ def porcentaje_de(prof: pd.DataFrame, nombre: str) -> float:
 # ---------------------------------------------------------------------------
 # Cálculos
 # ---------------------------------------------------------------------------
-def preparar_facturas(df: pd.DataFrame | None) -> pd.DataFrame:
+def preparar_facturas(df: pd.DataFrame | None, prof: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Con ``prof``, las facturas anteriores a la fecha desde la que corre el % del profesional no generan
+    honorarios (el % guardado en cada factura se respeta del resto)."""
     x = normalizar(df, TABLA_FACTURAS)
     x["_valor"] = x["valor"].map(money).astype(float)
     x["_cantidad"] = x["cantidad"].map(money).astype(float)
@@ -164,6 +191,10 @@ def preparar_facturas(df: pd.DataFrame | None) -> pd.DataFrame:
     x["_anulada"] = x["estado"].str.lower().str.startswith("anul")
     x["_cobrada"] = x["estado"].str.lower().str.startswith("cobrad") & ~x["_anulada"]
     x["_facturado"] = x["_importe"].where(~x["_anulada"], 0.0)
+    if prof is not None and not prof.empty and len(x):
+        desde = x["profesional"].map(lambda n: desde_de(prof, n))
+        antes = desde.notna() & x["_fecha"].notna() & (x["_fecha"] < desde)
+        x.loc[antes, "_pct"] = 0.0
     x["_honorarios"] = (x["_facturado"] * x["_pct"] / 100).round(2)
     return x
 
@@ -360,10 +391,10 @@ def aplicar_edicion(raw: pd.DataFrame | None, tabla: str, editada: pd.DataFrame)
         if k is None:
             continue
         for c in COLUMNAS[tabla]:
-            if c in ("id", "creado_en") or c not in e.columns:
+            if c in ("id", "creado_en", "arca_id") or c not in e.columns:
                 continue
             v = r[c]
-            if c in ("fecha", "fecha_cobro"):
+            if c in ("fecha", "fecha_cobro", "porcentaje_desde"):
                 v = _fecha_iso(v)
             elif c in ("importe", "valor"):
                 v = f"{money(v):.2f}" if _txt(v) or c == "importe" else ""
@@ -437,9 +468,19 @@ class Almacen:
         try:
             return archivo.worksheet(tabla)
         except gspread.WorksheetNotFound:
-            ws = archivo.add_worksheet(title=tabla, rows=500, cols=len(COLUMNAS[tabla]))
-            ws.update([COLUMNAS[tabla]], "A1", value_input_option="RAW")
+            cols = COLUMNAS.get(tabla)
+            ws = archivo.add_worksheet(title=tabla, rows=500, cols=len(cols) if cols else 3)
+            if cols:
+                ws.update([cols], "A1", value_input_option="RAW")
             return ws
+
+    def hoja(self, tabla: str):
+        """La pestaña de Google (para los archivos, que se leen y escriben por partes)."""
+        if self.sheet_id:
+            return self._hoja(tabla)
+        from vitae.core.database import get_or_create_worksheet
+
+        return get_or_create_worksheet(tabla)
 
     def leer(self, tabla: str) -> pd.DataFrame:
         c = self._cache.get(tabla)
@@ -470,7 +511,8 @@ class Almacen:
 # ---------------------------------------------------------------------------
 # Pantalla
 # ---------------------------------------------------------------------------
-SECCIONES = ["Resumen", "CMS", "Facturas", "Pagos", "Cuenta corriente", "Profesionales"]
+SECCIONES = ["Resumen", "Facturas", "CMS", "ARCA", "Cobranzas", "Pagos", "Cuenta corriente", "Documentos",
+             "Profesionales"]
 
 
 def _filtro_periodo(st: Any, fac: pd.DataFrame, pag: pd.DataFrame, key: str) -> tuple[str, str]:
@@ -510,22 +552,34 @@ def render(st: Any, almacen: Almacen, hoy: date | None = None) -> None:
     aviso = st.session_state.pop("fm_aviso", None)
     if aviso:
         st.success(aviso)
+    from vitae.modulos import facturacion_medicos_pro as pro
+
     prof = profesionales(almacen.leer(TABLA_PROFESIONALES))
-    fac = preparar_facturas(almacen.leer(TABLA_FACTURAS))
+    fac = preparar_facturas(almacen.leer(TABLA_FACTURAS), prof)
     pag = preparar_pagos(almacen.leer(TABLA_PAGOS))
     nombres = nombres_activos(prof)
+    pro.kpis(st, fac, pag, hoy)
     seccion = st.segmented_control("Sección", SECCIONES, default="Resumen", key="fm_seccion",
                                    label_visibility="collapsed") or "Resumen"
     if seccion == "Resumen":
-        _render_resumen(st, fac, pag, nombres)
+        pro.render_resumen(st, almacen, fac, pag, prof, nombres, hoy)
     elif seccion == "CMS":
         _render_cms(st, almacen, fac, prof, nombres, hoy)
+        pro.adjuntos_cms(st, almacen, fac)
     elif seccion == "Facturas":
         _render_facturas(st, almacen, fac[fac["canal"] != CMS], prof, nombres, hoy)
+        pro.adjuntos_facturas(st, almacen, fac[fac["canal"] != CMS])
+    elif seccion == "ARCA":
+        pro.render_arca(st, almacen, fac, prof, nombres, hoy)
+    elif seccion == "Cobranzas":
+        pro.render_cobranzas(st, almacen, fac, nombres, hoy)
     elif seccion == "Pagos":
         _render_pagos(st, almacen, fac, pag, nombres, hoy)
     elif seccion == "Cuenta corriente":
         _render_cuenta(st, fac, pag, nombres)
+        pro.liquidacion_pdf_boton(st, fac, pag, nombres)
+    elif seccion == "Documentos":
+        pro.render_documentos(st, almacen, fac, nombres)
     else:
         _render_profesionales(st, almacen, prof)
 
@@ -772,19 +826,22 @@ def _render_cuenta(st: Any, fac: pd.DataFrame, pag: pd.DataFrame, nombres: list[
 
 def _render_profesionales(st: Any, almacen: Almacen, prof: pd.DataFrame) -> None:
     vista = pd.DataFrame({"id": prof["id"], "nombre": prof["nombre"], "cuit": prof["cuit"],
-                          "porcentaje": prof["porcentaje"].map(_pct), "activo": prof["activo"].map(_activo),
-                          "observaciones": prof["observaciones"]})
+                          "porcentaje": prof["porcentaje"].map(_pct),
+                          "porcentaje_desde": pd.to_datetime(prof["porcentaje_desde"], errors="coerce").dt.date,
+                          "activo": prof["activo"].map(_activo), "observaciones": prof["observaciones"]})
     cc = st.column_config
     editada = st.data_editor(
         vista, key="fm_prof_editor", hide_index=True, use_container_width=True, num_rows="dynamic",
-        column_order=["nombre", "cuit", "porcentaje", "activo", "observaciones"],
+        column_order=["nombre", "cuit", "porcentaje", "porcentaje_desde", "activo", "observaciones"],
         column_config={"nombre": cc.TextColumn("Profesional", required=True), "cuit": cc.TextColumn("CUIT"),
                        "porcentaje": cc.NumberColumn("% facturador", min_value=0.0, max_value=100.0, format="%.2f"),
+                       "porcentaje_desde": cc.DateColumn("% desde (facturas)", format="DD/MM/YYYY"),
                        "activo": cc.CheckboxColumn("Activo"), "observaciones": cc.TextColumn("Observaciones")})
     if st.button("Guardar profesionales", type="primary", key="fm_prof_guardar"):
         e = editada.copy()
         e["id"] = [i if _txt(i) else nuevo_id("PR") for i in e.get("id", pd.Series([""] * len(e)))]
         e["porcentaje"] = e["porcentaje"].map(lambda v: f"{_pct(v):g}")
         e["activo"] = e["activo"].map(lambda v: "true" if bool(v) else "false")
+        e["porcentaje_desde"] = e["porcentaje_desde"].map(_fecha_iso)
         e = e[e["nombre"].map(_txt) != ""]
         _guardar(st, almacen, TABLA_PROFESIONALES, e, "Profesionales guardados.")
