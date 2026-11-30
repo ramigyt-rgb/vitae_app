@@ -41,9 +41,10 @@ def preparar(fac: pd.DataFrame, canal: str, hoy: date) -> pd.DataFrame:
     deb = (x["_facturado"] - x["_cobrado"]).where(x["_cobrada"], 0.0)
     x["_debito"] = deb.where(deb.abs() >= 1, 0.0).astype(float)
     x["_situacion"] = [
-        "Cobrada (fecha de pago de Swiss)" if auto else "Cobrada" if cob else "Reclamar" if rec else
-        "Atrasada" if atr else "Al día"
-        for auto, cob, rec, atr in zip(x["_cobro_auto"], x["_cobrada"], x["_reclamar"], x["_atrasada"])]
+        "Cobrada (fecha de pago de Swiss)" if auto else ("Cobrada (histórico)" if "histórico" in ob else "Cobrada")
+        if cob else "Reclamar" if rec else "Atrasada" if atr else "Al día"
+        for auto, cob, rec, atr, ob in zip(x["_cobro_auto"], x["_cobrada"], x["_reclamar"], x["_atrasada"],
+                                           x["observaciones"])]
     return x
 
 
