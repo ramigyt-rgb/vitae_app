@@ -432,11 +432,26 @@ def _celdas(contenido: bytes, nombre: str = "") -> list[list[Any]]:
     hojas = sorted(wb.worksheets, key=lambda w: 0 if _norm(w.title) == "deuda total" else
                    1 if "deuda total" in _norm(w.title) else 2)
     for ws in hojas:
+        try:
+            ws.reset_dimensions()  # Sheets a veces exporta mal el tamaño de la hoja y se cortan filas/columnas
+        except AttributeError:
+            pass
         filas = [list(r) for r in ws.iter_rows(values_only=True)]
         if any("deuda" in _norm(c) and ("reproductiva" in _norm(c) or "medical" in _norm(c))
                for f in filas[:80] for c in f if isinstance(c, str)):
             return filas
     return []
+
+
+def hojas_de(contenido: bytes, nombre: str = "") -> list[str]:
+    if nombre.lower().endswith(".csv"):
+        return []
+    try:
+        from openpyxl import load_workbook
+
+        return list(load_workbook(io.BytesIO(contenido), read_only=True).sheetnames)
+    except Exception:
+        return []
 
 
 def leer_planilla(contenido: bytes, nombre: str = "") -> pd.DataFrame:
@@ -1003,7 +1018,7 @@ def _importar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
             leidas = pd.DataFrame()
         if leidas.empty:
             st.warning("No encontré bloques «DEUDA IMPOSITIVA VITAE MEDICINA REPRODUCTIVA / MEDICAL» con su fecha "
-                       "(«Hasta 31/7/25», «11/25»…). ¿Es la hoja DEUDA TOTAL?")
+                       f"(«Hasta 31/7/25», «11/25»…). Hojas del archivo: {', '.join(hojas_de(arch.getvalue(), arch.name)) or '—'}.")
         else:
             t = _vista_previa(st, leidas, d)
             ya = sorted(set(t["corte"]) & set(cortes(d)))
