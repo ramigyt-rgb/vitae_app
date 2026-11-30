@@ -456,7 +456,7 @@ def render(st: Any, almacen: Any, vista: str, fac: pd.DataFrame, prof: pd.DataFr
 
 def _render_importar(st: Any, almacen: Any, prof: pd.DataFrame, nombres: list[str], hoy: date) -> None:
     c1, c2 = st.columns([1, 2])
-    elegido = c1.selectbox("Profesional", nombres, key="fm_cmsi_prof")
+    elegido = fm.elegir(c1, "Profesional", nombres, key="fm_cmsi_prof")
     archivo = c2.file_uploader("Planilla «Facturación» del CMS", type=["xlsx", "xls", "csv"], key="fm_cmsi_up")
     if archivo is None:
         return
@@ -499,7 +499,7 @@ def _render_analisis(st: Any, fac: pd.DataFrame, nombres: list[str], hoy: date) 
         st.info("Todavía no hay presentaciones del CMS. Subí la planilla en «Importar planilla».")
         return
     c1, c2 = st.columns(2)
-    quien = c1.selectbox("Profesional", con_datos, key="fm_cmsa_prof")
+    quien = fm.elegir(c1, "Profesional", con_datos, key="fm_cmsa_prof")
     c = todo[todo["profesional"] == quien]
     obras = ["Todas"] + sorted(set(c["_grupo"]))
     os_ = c2.selectbox("Obra social", obras, key="fm_cmsa_os")
