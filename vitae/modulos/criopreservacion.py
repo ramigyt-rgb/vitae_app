@@ -462,6 +462,67 @@ def proximo_sugerido(etapa: str, resultado: str, hasta: Any, hoy: date | None = 
     return hoy_ts + pd.Timedelta(days=30)
 
 
+PAGO_EN_CAJA, CUBRE_OS, SIN_MOVIMIENTO, PENDIENTE = (
+    "Pagó en caja (falta pasarlo)", "Lo cubriría la obra social", "Sin movimiento hace años", "Pendiente")
+TIPOS_DEUDA = [PENDIENTE, CUBRE_OS, SIN_MOVIMIENTO, PAGO_EN_CAJA]
+DESC_DEUDA = {PENDIENTE: "Pagaba y dejó de pagar: deuda probable, hay que cobrarla.",
+              CUBRE_OS: "Su obra social cubrió más de un año: confirmar con Facturación si se le facturó.",
+              SIN_MOVIMIENTO: "Debe 3 años o más y nunca pagó un mantenimiento: confirmar con embriología si "
+                              "sigue guardado (puede estar usado o descartado).",
+              PAGO_EN_CAJA: "Hay un recibo de crio en Caja Administración: pasarlo en «Cobros en caja»."}
+_PARTICULAR = re.compile(r"\b(part|particular|s c|sin cargo)\b")
+
+
+def _anios_mencionados(texto: str) -> set[int]:
+    out = set()
+    for m in re.finditer(r"(?<![\d/])(20\d{2}|\d{2})(?![\d/])", _txt(texto)):
+        v = int(m[1])
+        v = v if v > 2000 else 2000 + v
+        if 2015 <= v <= 2035:
+            out.add(v)
+    return out
+
+
+def clasificar_deuda(d: pd.DataFrame, cobros: pd.DataFrame | None = None) -> pd.Series:
+    """¿Es real lo que figura vencido? Para cada crio vencida: pendiente probable, lo cubriría la obra social,
+    sin movimiento hace años (confirmar que siga guardada) o pagó en caja y falta pasarlo."""
+    con_caja = set(cobros["registro_id"]) if isinstance(cobros, pd.DataFrame) and len(cobros) else set()
+    out = []
+    for _, r in d.iterrows():
+        if r["_situacion"] != VENCIDA:
+            out.append("")
+            continue
+        if r["id"] in con_caja:
+            out.append(PAGO_EN_CAJA)
+            continue
+        # Sólo lo que la planilla dice de pagos y coberturas (no la columna de deuda, que también lista años)
+        partes = " ".join(p.split(":", 1)[1] for p in _txt(r["planilla"]).split(" · ")
+                          if p.startswith(("Crio inicial:", "Último pago:")))
+        n = re.sub(r"\b(debe|dbe|no) (pgo|pago|pag\w*|registra pagos?)\b", " ", _norm(partes))
+        pago = r["_pagos"] > 0 or bool(re.search(r"\b(pgo|pago|pag|abono|cancel\w*|transf|trasnf|canc)\b", n)) \
+            or bool(re.search(r"\d{4}-\d{2}-\d{2}", _txt(partes)))
+        os_ = _norm(r["obra_social"])
+        anio = int(r["_anio"]) if r["_anio"] else 0
+        cubre_texto = re.search(r"\b(cubr\w*|fact\w*|obr\w* soc\w*)", n)
+        # «CUBRE IPS 2019-2020» es sólo el primer año; dos años o más cubiertos = aparece un año ≥ crio + 2
+        anios_os = {a for a in _anios_mencionados(partes) if anio and a >= anio + 2}
+        if os_ and not _PARTICULAR.search(os_) and cubre_texto and (anios_os or "fact" in n):
+            out.append(CUBRE_OS)
+        elif r["_anios_debe"] >= 3 and not pago:
+            out.append(SIN_MOVIMIENTO)
+        else:
+            out.append(PENDIENTE)
+    return pd.Series(out, index=d.index, dtype=object)
+
+
+def resumen_deuda(d: pd.DataFrame) -> pd.DataFrame:
+    """Cuántas y cuánto por cada tipo (necesita la columna _deuda_tipo)."""
+    v = d[d["_deuda_tipo"] != ""] if len(d) and "_deuda_tipo" in d.columns else d.iloc[0:0]
+    filas = [{"Tipo": t, "Crios": int((v["_deuda_tipo"] == t).sum()),
+              "Monto": float(v.loc[v["_deuda_tipo"] == t, "_deuda"].sum()), "Qué hacer": DESC_DEUDA[t]} for t in TIPOS_DEUDA]
+    return pd.DataFrame(filas)
+
+
 def para_avisar(d: pd.DataFrame) -> pd.DataFrame:
     """Las que hay que avisar hoy, en orden: recordatorios (lo más urgente), recién vencidas, avisos, deudas."""
     x = d[d["_avisar_hoy"]] if len(d) else d
@@ -1175,7 +1236,8 @@ def leer_planilla(contenido: bytes, nombre: str = "") -> pd.DataFrame:
                 otro = next((c for c in celdas if "vto" in _norm(c)), "")
                 if otro:
                     vto_txt = otro
-            anios = _anios_de(anios_txt) or next((_anios_de(c) for c in celdas if "ano" in _norm(c) and _anios_de(c)), 0)
+            anios = _anios_de(anios_txt) or next((_anios_de(c) for c in (inicial, ultimo, vto_txt)
+                                                  if "ano" in _norm(c) and "debe" not in _norm(c) and _anios_de(c)), 0)
             primer = _primer_anio_de(inicial, os_)
             if primer == "Sin dato" and re.search(r"\b(debe|dbe) crio|crio inicial", _norm(f"{deuda_txt} {ultimo}")):
                 primer = "Debe"
@@ -1345,6 +1407,7 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
         textos = plantillas(leer(TABLA_MENSAJES))
     except Exception:
         textos = dict(MENSAJES_BASE)
+    d["_deuda_tipo"] = clasificar_deuda(d, cobros) if len(d) else pd.Series(dtype=object)
     ctx = {"leer": leer, "guardar": guardar, "usuario": usuario, "es_admin": es_admin, "hoy": hoy, "logo": logo,
            "tarifa": tarifa, "raw_mov": raw_mov, "cobros": cobros, "textos": textos}
     cola = para_avisar(d)
@@ -1415,6 +1478,8 @@ def _hoy_pantalla(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
                 elif titulo == "Para revisar":
                     st.session_state["cr_pa_sit"] = "A revisar"
                 _ir(st, destino)
+    if r["vencidas"] and ctx["tarifa"]:
+        _bloque_deuda(st, d, "cr_hoy_deuda")
     prox = d[(d["_situacion"] == POR_VENCER) & (d["_dias"] <= 30)].sort_values("_dias")
     if len(prox):
         st.markdown("##### Vencen en los próximos 30 días")
@@ -1422,6 +1487,20 @@ def _hoy_pantalla(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     if len(bajas):
         st.markdown("##### Bajas pendientes")
         _tabla_breve(st, bajas, "cr_hoy_bajas", motivo=True)
+
+
+def _bloque_deuda(st: Any, d: pd.DataFrame, key: str) -> None:
+    rd = resumen_deuda(d)
+    total = rd["Monto"].sum()
+    real = float(rd.loc[rd["Tipo"] == PENDIENTE, "Monto"].sum())
+    st.markdown(f"##### Lo vencido: {dinero(total)} · deuda probable {dinero(real)}")
+    ev = st.dataframe(rd, hide_index=True, use_container_width=True, on_select="rerun", selection_mode="single-row",
+                      key=key, column_config={"Monto": st.column_config.NumberColumn("Monto", format="$ %.0f")})
+    sel = _seleccion(ev)
+    if sel and sel[0] < len(rd) and st.button(f"Ver «{rd.iloc[sel[0]]['Tipo']}»", key=f"{key}_ver",
+                                             icon=":material/list:"):
+        st.session_state["cr_pa_sit"] = f"Vencida · {rd.iloc[sel[0]]['Tipo']}"
+        _ir(st, "Pacientes")
 
 
 def _tabla_breve(st: Any, x: pd.DataFrame, key: str, motivo: bool = False) -> None:
@@ -1596,9 +1675,10 @@ def _tarjeta_aviso(st: Any, f: pd.Series, ctx: dict[str, Any], key: str, en_cola
 
 def _pacientes(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     c1, c2, c3 = st.columns([3, 2, 2])
-    q = c1.text_input("Buscar", key="cr_pa_q", placeholder="Paciente, DNI, teléfono, médico, obra social…",
-                      label_visibility="collapsed")
-    sits = ["Todas", AL_DIA, POR_VENCER, VENCIDA, SIN_DATOS, BAJA_PEND, FINALIZADA, "Contacto a corregir", "A revisar"]
+    q = c1.text_input("Buscar paciente", key="cr_pa_q", placeholder="Buscar paciente: nombre, DNI, teléfono…",
+                      label_visibility="collapsed", icon=":material/search:")
+    sits = (["Todas", AL_DIA, POR_VENCER, VENCIDA] + [f"Vencida · {t}" for t in TIPOS_DEUDA]
+            + [SIN_DATOS, BAJA_PEND, FINALIZADA, "Contacto a corregir", "A revisar"])
     sit = c2.selectbox("Situación", sits, key="cr_pa_sit", label_visibility="collapsed")
     anios = sorted({int(a) for a in d["_anio"] if a}, reverse=True)
     anio = c3.selectbox("Año de crio", ["Todos los años"] + anios, key="cr_pa_anio", label_visibility="collapsed")
@@ -1612,6 +1692,8 @@ def _pacientes(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
         x = x[x["_corregir"]]
     elif sit == "A revisar":
         x = x[x["_revisar"] & (x["_situacion"] != FINALIZADA)]
+    elif sit.startswith("Vencida · "):
+        x = x[x["_deuda_tipo"] == sit.split(" · ", 1)[1]]
     elif sit != "Todas":
         x = x[x["_situacion"] == sit]
     if anio != "Todos los años":
@@ -1628,7 +1710,10 @@ def _pacientes(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
         "Obra social": x["obra_social"].values,
         "Último aviso": x["_ult_aviso"].dt.strftime("%d/%m/%Y").fillna("").values,
         "Revisar": [(r or ("contacto" if c else "")) for r, c in zip(x["revisar"], x["_corregir"])],
+        "Deuda": x["_deuda_tipo"].values if "_deuda_tipo" in x.columns else "",
     })
+    if not (sit == VENCIDA or sit.startswith("Vencida · ")):
+        vista = vista.drop(columns=["Deuda"])
     if sit not in ("A revisar", "Contacto a corregir"):
         vista = vista.drop(columns=["Revisar"])
 
@@ -1641,13 +1726,18 @@ def _pacientes(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
         estilo = vista.style.apply(color, subset=["Situación"])
     except Exception:
         estilo = vista
-    st.caption(f"{len(x)} crios · {int(x['_quedan'].fillna(x['_cantidad']).fillna(0).sum())} en custodia · "
-               "tocá una fila para ver la ficha")
+    deuda_x = float(x["_deuda"].sum())
+    st.caption(f"{len(x)} crios · {int(x['_quedan'].fillna(x['_cantidad']).fillna(0).sum())} en custodia"
+               + (f" · deben {dinero(deuda_x)}" if deuda_x else "") + " · tocá una fila para ver la ficha")
     ev = st.dataframe(estilo, hide_index=True, use_container_width=True, on_select="rerun", selection_mode="single-row",
                       key="cr_pa_tabla", height=min(36 * (len(vista) + 1) + 4, 420))
     sel = _seleccion(ev)
     if sel and sel[0] < len(x):
         st.session_state["cr_ficha"] = x.iloc[sel[0]]["id"]
+    elif q and len(x) == 1:  # la búsqueda dejó una sola: se abre su ficha
+        st.session_state["cr_ficha"] = x.iloc[0]["id"]
+    elif q and len(x) > 1 and st.session_state.get("cr_ficha") not in set(x["id"]):
+        st.session_state.pop("cr_ficha", None)
     c4, c5 = st.columns([1, 3])
     c4.download_button("Excel", data=excel(d, ctx["raw_mov"]), file_name=f"criopreservacion_{ctx['hoy']:%Y%m%d}.xlsx",
                        icon=":material/download:", key="cr_pa_xls", use_container_width=True,
@@ -2007,6 +2097,8 @@ def _nueva(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
 
 def _analisis(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     x = _filtro_tipo(st, d, "cr_an_tipo")
+    if (x["_situacion"] == VENCIDA).any() and ctx["tarifa"]:
+        _bloque_deuda(st, x, "cr_an_deuda")
     pa = por_anio(x)
     if len(pa):
         st.markdown("##### Crios por año")
