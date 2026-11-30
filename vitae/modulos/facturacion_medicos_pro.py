@@ -165,6 +165,8 @@ def canal_de(receptor: str) -> str:
         return "OSDE"
     if re.search(r"\bOSPE\b", r):
         return "OSPE"
+    if re.search(r"\bSWISS\b", r):
+        return fm.SWISS
     return "Facturación propia"
 
 
