@@ -682,18 +682,13 @@ def render(st: Any, almacen: Almacen, hoy: date | None = None) -> None:
             hon_vmr = None
     secciones = [s_ for s_ in SECCIONES if (s_ != SWISS or SWISS_PROFESIONAL in nombres)
                  and (s_ != "Honorarios VMR" or (hon_vmr is not None and len(hon_vmr)))]
-    pro.kpis(st, fac, pag, hoy)
+    pro.kpis(st, fac, pag, hoy, hon_vmr)
     seccion = st.segmented_control("Sección", secciones, default="Resumen", key="fm_seccion",
                                    label_visibility="collapsed") or "Resumen"
     if seccion not in secciones:
         seccion = "Resumen"
     if seccion == "Resumen":
-        pro.render_resumen(st, almacen, fac, pag, prof, nombres, hoy)
-        if hon_vmr is not None and len(hon_vmr):
-            from vitae.modulos import fm_honorarios
-
-            st.markdown("##### Honorarios VMR")
-            fm_honorarios.tarjetas(st, hon_vmr, hoy)
+        pro.render_resumen(st, almacen, fac, pag, prof, nombres, hoy, hon_vmr)
     elif seccion == "Honorarios VMR":
         from vitae.modulos import fm_honorarios
 

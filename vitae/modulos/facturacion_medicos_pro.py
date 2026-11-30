@@ -466,7 +466,7 @@ def _guardar(st: Any, almacen: Any, pestanas: list[tuple[str, pd.DataFrame | Non
     st.rerun()
 
 
-def kpis(st: Any, fac: pd.DataFrame, pag: pd.DataFrame, hoy: date) -> None:
+def kpis(st: Any, fac: pd.DataFrame, pag: pd.DataFrame, hoy: date, hon_vmr: pd.DataFrame | None = None) -> None:
     anio = fac[fac["_fecha"].dt.year == hoy.year]
     mes = fac[fac["_periodo"] == hoy.strftime("%Y-%m")]
     pend = fac[~fac["_anulada"] & ~fac["_cobrada"]]
@@ -475,6 +475,12 @@ def kpis(st: Any, fac: pd.DataFrame, pag: pd.DataFrame, hoy: date) -> None:
              (f"Facturado {nombre_mes_es(hoy.strftime('%Y-%m'))}", fm.pesos(mes["_facturado"].sum()), ""),
              ("Pendiente de cobro", fm.pesos(pend["_facturado"].sum()), f"{len(pend)} sin cobrar"),
              ("Saldo de honorarios", fm.pesos(saldo), "a cobrar a los profesionales")]
+    if hon_vmr is not None and len(hon_vmr):
+        from vitae.modulos import honorarios as hn
+
+        k = hn.resumen(hon_vmr)
+        items.append(("Honorarios VMR pendientes", fm.pesos(k["saldo"]),
+                      f"a liquidar {fm.pesos(k['a_liquidar'])}" if k["a_liquidar"] else "VMR ya cobró"))
     try:
         from vitae.core.ui import tarjetas_kpi
 
@@ -499,6 +505,9 @@ _CSS_FICHA = """<style>
 .fm-canal .barra i{display:block;height:100%;background:#8C2853;border-radius:6px}
 .fm-canal .monto{text-align:right;font-variant-numeric:tabular-nums;color:var(--vitae-navy,#2B2026)}
 .fm-canal .pct{text-align:right;color:var(--vitae-muted,#7A6D73);font-size:.8rem}
+.fm-vmr{border-top:1px solid var(--vitae-line,#E8E1E4);margin-top:12px;padding-top:12px}
+.fm-vmr .fm-nums{margin-bottom:0}
+.fm-vmr-t{font-size:.86rem;font-weight:650;color:var(--vitae-navy,#2B2026);margin-bottom:8px}
 @media (max-width:640px){.fm-canal{grid-template-columns:90px 1fr 110px}.fm-canal .pct{display:none}}
 </style>"""
 _COLORES = ["#8C2853", "#6E9C3A", "#C7798F", "#4A3F45", "#B9A9B1"]
@@ -510,8 +519,9 @@ def _e(t: Any) -> str:
     return html.escape(str(t))
 
 
-def ficha_html(fila: pd.Series, *, sub: str) -> str:
-    """Tarjeta de un profesional: facturado, honorarios, pagado, saldo y lo facturado por canal (sólo lo que tiene)."""
+def ficha_html(fila: pd.Series, *, sub: str, vmr: dict[str, float] | None = None) -> str:
+    """Tarjeta de un profesional: facturado, honorarios, pagado, saldo y lo facturado por canal (sólo lo que tiene);
+    con ``vmr``, también sus honorarios de Prácticas VMR (20 %)."""
     nums = [("Facturado", fila["Facturado"], ""), ("Honorarios del facturador", fila["Honorarios facturador"], ""),
             ("Pagado", fila["Pagado"], ""), ("Saldo a cobrar", fila["Saldo"], " saldo")]
     total = float(fila["Facturado"]) or 0.0
@@ -524,18 +534,45 @@ def ficha_html(fila: pd.Series, *, sub: str) -> str:
         f'<span class="monto">{_e(fm.pesos(v))}</span><span class="pct">{_e(fm._porcentaje_txt(v / total * 100) if total else "")}</span></div>'
         for c, v in sorted(canales, key=lambda x: -x[1]))
     return (f'<div class="fm-ficha"><div class="fm-ficha-top"><div class="fm-ficha-nombre">{_e(fila["Profesional"])}</div>'
-            f'<div class="fm-ficha-sub">{_e(sub)}</div></div><div class="fm-nums">'
+            + (f'<div class="fm-ficha-sub">{_e(sub)}</div>' if sub else "") + '</div><div class="fm-nums">'
             + "".join(f'<div class="fm-num{cl}"><span>{_e(t)}</span><b>{_e(fm.pesos(v))}</b></div>' for t, v, cl in nums)
-            + f"</div>{filas_canal}</div>")
+            + f"</div>{filas_canal}{_bloque_vmr(vmr)}</div>")
+
+
+def _bloque_vmr(vmr: dict[str, float] | None) -> str:
+    if not vmr:
+        return ""
+    from vitae.modulos import honorarios as hn
+
+    nums = [("Facturado por VMR", vmr["facturado"], ""), ("A cobrarle a VMR", vmr["saldo"], " saldo"),
+            ("A liquidar cuando VMR cobre", vmr["a_liquidar"], ""), ("Honorarios VMR pagados", vmr["pagado"], "")]
+    return (f'<div class="fm-vmr"><div class="fm-vmr-t">Honorarios médicos VMR · {hn.PORCENTAJE:g} % de sus prácticas</div>'
+            '<div class="fm-nums">' + "".join(f'<div class="fm-num{cl}"><span>{_e(t)}</span><b>{_e(fm.pesos(v))}</b></div>'
+                                              for t, v, cl in nums) + "</div></div>")
 
 
 def render_resumen(st: Any, almacen: Any, fac: pd.DataFrame, pag: pd.DataFrame, prof: pd.DataFrame,
-                   nombres: list[str], hoy: date) -> None:
+                   nombres: list[str], hoy: date, hon_vmr: pd.DataFrame | None = None) -> None:
     a = preparar_arca(almacen.leer(fm.TABLA_ARCA))
     anio, mes = fm._filtro_periodo(st, fac, pag, "fm_res")
     f, p = fm.filtrar(fac, anio=anio, mes=mes), fm.filtrar(pag, anio=anio, mes=mes)
     r = fm.resumen(f, p, nombres)
     r = r[(r["Facturado"] != 0) | (r["Pagado"] != 0) | (r["Honorarios facturador"] != 0)] if len(r) else r
+    vmr = None
+    if hon_vmr is not None and len(hon_vmr):
+        from vitae.modulos import honorarios as hn
+
+        h = hon_vmr
+        if anio:
+            h = h[h["_mes"].str[:4] == str(anio)]
+        if mes:
+            h = h[h["_mes"] == mes]
+        if len(h):
+            k = hn.resumen(h)
+            vmr = {"facturado": k["facturado"], "saldo": k["saldo"], "a_liquidar": k["a_liquidar"], "pagado": k["pagado"]}
+    if r.empty and vmr and len(nombres) == 1:
+        r = pd.DataFrame([{"Profesional": nombres[0], "Facturas": 0, "Facturado": 0.0, "Pendiente de cobro": 0.0,
+                           "Honorarios facturador": 0.0, "Pagado": 0.0, "Saldo": 0.0}])
     if r.empty:
         st.info("No hay facturas ni pagos en ese período.")
         return
@@ -546,15 +583,7 @@ def render_resumen(st: Any, almacen: Any, fac: pd.DataFrame, pag: pd.DataFrame, 
                           ("Saldo a cobrar", fm.pesos(r["Saldo"].sum()), "")])
     st.markdown(_CSS_FICHA, unsafe_allow_html=True)
     for _, fila in r.iterrows():
-        n = fila["Profesional"]
-        u = ultimos_12(fac, a, n, hoy)
-        desde = fm.desde_de(prof, n)
-        partes = [f"{int(fila['Facturas'])} registros", f"últimos 12 meses {fm.pesos(u['facturado'])}"]
-        if fila["Pendiente de cobro"]:
-            partes.append(f"sin cobrar {fm.pesos(fila['Pendiente de cobro'])}")
-        if pd.notna(desde):
-            partes.append(f"% desde {desde:%d/%m/%Y}")
-        st.markdown(ficha_html(fila, sub=" · ".join(partes)), unsafe_allow_html=True)
+        st.markdown(ficha_html(fila, sub="", vmr=vmr if len(r) == 1 else None), unsafe_allow_html=True)
     con_datos = list(r["Profesional"])
     try:
         import plotly.graph_objects as go
