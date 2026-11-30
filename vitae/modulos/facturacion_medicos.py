@@ -26,7 +26,8 @@ TABLA_PROFESIONALES = "fm_profesionales"
 TABLA_ARCA = "fm_arca"  # facturas emitidas y recibidas de cada profesional (Mis Comprobantes de su CUIT)
 TABLA_ADJUNTOS = "fm_adjuntos"  # índice de archivos (PDF de facturas, escaneos)
 TABLA_DATOS = "fm_adjuntos_datos"  # los archivos, partidos en celdas (vitae/core/archivos.py)
-TABLAS = (TABLA_FACTURAS, TABLA_PAGOS, TABLA_PROFESIONALES, TABLA_ARCA, TABLA_ADJUNTOS)
+TABLA_RECEPTORES = "fm_receptores"  # a qué canal va cada receptor de ARCA (cuando el nombre no lo dice)
+TABLAS = (TABLA_FACTURAS, TABLA_PAGOS, TABLA_PROFESIONALES, TABLA_ARCA, TABLA_ADJUNTOS, TABLA_RECEPTORES)
 
 CANALES = ["CMS", "Facturación propia", "OSDE", "OSPE", "Swiss Medical"]
 ESTADOS = ["Pendiente de cobro", "Cobrada", "Reclamar", "Anulada"]
@@ -75,7 +76,8 @@ COL_ARCA = ["profesional", "id", "sentido", "fecha", "tipo_codigo", "tipo", "pun
 COL_ADJUNTOS = ["id", "profesional", "ref_tipo", "ref_id", "tipo_doc", "nombre", "mime", "tamano", "desde", "hasta",
                 "partes", "comprimido", "huella", "estado", "creado_por", "creado_en"]
 COLUMNAS = {TABLA_FACTURAS: COL_FACTURAS, TABLA_PAGOS: COL_PAGOS, TABLA_PROFESIONALES: COL_PROFESIONALES,
-            TABLA_ARCA: COL_ARCA, TABLA_ADJUNTOS: COL_ADJUNTOS}
+            TABLA_ARCA: COL_ARCA, TABLA_ADJUNTOS: COL_ADJUNTOS,
+            TABLA_RECEPTORES: ["id", "doc", "nombre", "canal"]}
 
 
 # ---------------------------------------------------------------------------
@@ -159,12 +161,12 @@ def normalizar(df: pd.DataFrame | None, tabla: str) -> pd.DataFrame:
     x = x.astype(object).where(pd.notnull(x), "")
     for c in x.columns:
         x[c] = x[c].map(_txt)
-    clave = "nombre" if tabla == TABLA_PROFESIONALES else "profesional"
+    clave = {TABLA_PROFESIONALES: "nombre", TABLA_RECEPTORES: "doc"}.get(tabla, "profesional")
     x = x[(x[clave] != "") | (x["id"] != "")].reset_index(drop=True)
     sin_id = x["id"] == ""
     if sin_id.any():
         pref = {TABLA_FACTURAS: "FM", TABLA_PAGOS: "PG", TABLA_PROFESIONALES: "PR", TABLA_ARCA: "AR",
-                TABLA_ADJUNTOS: "AD"}[tabla]
+                TABLA_ADJUNTOS: "AD", TABLA_RECEPTORES: "RC"}[tabla]
         x.loc[sin_id, "id"] = [nuevo_id(pref) for _ in range(int(sin_id.sum()))]
     return x
 
@@ -640,6 +642,13 @@ def render(st: Any, almacen: Almacen, hoy: date | None = None) -> None:
     from vitae.modulos import facturacion_medicos_pro as pro
 
     prof = profesionales(almacen.leer(TABLA_PROFESIONALES))
+    try:  # las emitidas en ARCA a OSPE y OSDE pasan solas a Facturas (sin duplicar)
+        nuevo, n = pro.vincular_automatico(almacen, prof)
+        if n:
+            almacen.guardar(TABLA_FACTURAS, nuevo)
+            st.success(f"{n} factura(s) de ARCA a OSPE / OSDE vinculadas solas.")
+    except Exception:
+        pass
     fac = preparar_facturas(almacen.leer(TABLA_FACTURAS), prof, hoy)
     pag = preparar_pagos(almacen.leer(TABLA_PAGOS))
     nombres = nombres_activos(prof)

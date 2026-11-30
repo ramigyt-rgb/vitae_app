@@ -159,15 +159,33 @@ def importar_arca(raw: pd.DataFrame | None, prof: pd.DataFrame, leido: dict[str,
     return out
 
 
-def canal_de(receptor: str) -> str:
-    r = _txt(receptor).upper()
-    if re.search(r"\bOSDE\b", r):
+AUTOMATICOS = ("OSPE", "OSDE")  # pasan solos de ARCA a Facturas (Swiss lo carga Ramiro)
+_ACENTOS = str.maketrans("ÁÉÍÓÚÜÑ", "AEIOUUN")
+
+
+def canal_de(receptor: str, doc: Any = "", mapa: dict[str, str] | None = None) -> str:
+    """Canal de una factura emitida, por el receptor: lo que Ramiro asignó a ese CUIT (``fm_receptores``) o, si
+    no, por el nombre (OSDE = Organización de Servicios Directos Empresarios; OSPE = Obra Social de Petroleros;
+    CMS = Círculo Médico, que ya viene de la planilla del CMS y no se pasa)."""
+    d = _digitos(doc)
+    if mapa and d and mapa.get(d):
+        return mapa[d]
+    r = _txt(receptor).upper().translate(_ACENTOS)
+    palabras = set(re.findall(r"[A-Z0-9]+", r.replace(".", "")))
+    if "OSDE" in palabras or "SERVICIOS DIRECTOS EMPRESARIOS" in r:
         return "OSDE"
-    if re.search(r"\bOSPE\b", r):
+    if "OSPE" in palabras or "PETROLER" in r:
         return "OSPE"
-    if re.search(r"\bSWISS\b", r):
+    if "SWISS" in palabras:
         return fm.SWISS
+    if "CIRCULO MEDICO" in r or "CMS" in palabras:
+        return fm.CMS
     return "Facturación propia"
+
+
+def mapa_receptores(raw: pd.DataFrame | None) -> dict[str, str]:
+    x = fm.normalizar(raw, fm.TABLA_RECEPTORES)
+    return {_digitos(d): c for d, c in zip(x["doc"], x["canal"]) if _digitos(d) and c}
 
 
 def _clave_num(numero: Any) -> tuple[int, int]:
@@ -186,9 +204,11 @@ def emitidas_sin_cargar(a: pd.DataFrame, fac: pd.DataFrame) -> pd.DataFrame:
     return em[pd.Series(falta, index=em.index)]
 
 
-def pasar_emitidas(fac_raw: pd.DataFrame | None, a: pd.DataFrame, prof: pd.DataFrame, ids: list[str] | None = None
+def pasar_emitidas(fac_raw: pd.DataFrame | None, a: pd.DataFrame, prof: pd.DataFrame, ids: list[str] | None = None,
+                   *, canales: tuple[str, ...] | list[str] | None = None, mapa: dict[str, str] | None = None
                    ) -> tuple[pd.DataFrame, int]:
-    """Las emitidas de ARCA que faltan pasan a Facturas (las notas de crédito, en negativo)."""
+    """Las emitidas de ARCA que faltan pasan a Facturas (las notas de crédito, en negativo). Las del CMS no (ya
+    vienen de su planilla); con ``canales``, sólo esos."""
     x = fm.normalizar(fac_raw, fm.TABLA_FACTURAS)
     fac = fm.preparar_facturas(x, prof)
     falta = emitidas_sin_cargar(a, fac)
@@ -196,9 +216,12 @@ def pasar_emitidas(fac_raw: pd.DataFrame | None, a: pd.DataFrame, prof: pd.DataF
         falta = falta[falta["id"].isin(ids)]
     filas = []
     for _, r in falta.iterrows():
+        canal = canal_de(r["contraparte"], r["doc_numero"], mapa)
+        if canal == fm.CMS or (canales is not None and canal not in canales):
+            continue
         fila = {c: "" for c in fm.COL_FACTURAS}
         fe = r["_fecha"].strftime("%Y-%m-%d") if pd.notna(r["_fecha"]) else ""
-        fila.update({"id": fm.nuevo_id("FM"), "profesional": r["profesional"], "canal": canal_de(r["contraparte"]),
+        fila.update({"id": fm.nuevo_id("FM"), "profesional": r["profesional"], "canal": canal,
                      "periodo": fe[:7], "fecha": fe, "numero": f"{int(r['_pv']):05d}-{int(r['_nro']):08d}",
                      "detalle": r["tipo"], "importe": f"{float(r['_total']):.2f}",
                      "porcentaje": f"{fm.porcentaje_de(prof, r['profesional']):g}", "estado": fm.ESTADOS[0],
@@ -208,6 +231,28 @@ def pasar_emitidas(fac_raw: pd.DataFrame | None, a: pd.DataFrame, prof: pd.DataF
     if not filas:
         return x, 0
     return pd.concat([x, pd.DataFrame(filas)], ignore_index=True), len(filas)
+
+
+def vincular_automatico(almacen: Any, prof: pd.DataFrame) -> tuple[pd.DataFrame | None, int]:
+    """Pasa solas a Facturas las emitidas en ARCA a OSPE y OSDE que todavía no están (de cualquier
+    profesional: también las de la Dra. Soler cuando se suban)."""
+    a = preparar_arca(almacen.leer(fm.TABLA_ARCA))
+    if a.empty:
+        return None, 0
+    return pasar_emitidas(almacen.leer(fm.TABLA_FACTURAS), a, prof, canales=AUTOMATICOS,
+                          mapa=mapa_receptores(almacen.leer(fm.TABLA_RECEPTORES)))
+
+
+def receptores(a: pd.DataFrame, mapa: dict[str, str]) -> pd.DataFrame:
+    """Receptores de las emitidas, con el canal que se les asigna y cómo se decidió."""
+    em = a[a["sentido"] == arca.EMITIDA]
+    if em.empty:
+        return pd.DataFrame()
+    g = em.groupby("doc_numero").agg(Receptor=("contraparte", "last"), Facturas=("id", "count"),
+                                     Total=("_total", "sum")).reset_index()
+    g["Canal"] = [canal_de(r, d, mapa) for r, d in zip(g["Receptor"], g["doc_numero"])]
+    g["Asignado"] = [bool(mapa.get(_digitos(d))) for d in g["doc_numero"]]
+    return g.sort_values("Total", ascending=False).reset_index(drop=True)
 
 
 def cargadas_sin_arca(a: pd.DataFrame, fac: pd.DataFrame) -> pd.DataFrame:
@@ -581,6 +626,37 @@ def adjuntos_cms(st: Any, almacen: Any, fac: pd.DataFrame) -> None:
                         tipos=[ESCANEO, COMPROBANTE, OTRO], key=f"fm_adjc_{abs(hash(k)) % 10**8}")
 
 
+def _render_receptores(st: Any, almacen: Any, a: pd.DataFrame, mapa: dict[str, str]) -> None:
+    r = receptores(a, mapa)
+    if r.empty:
+        return
+    with st.expander(f"A quién le facturaron ({len(r)} receptores) · canal de cada uno", icon=":material/alt_route:"):
+        opciones = ["OSPE", "OSDE", fm.SWISS, "Facturación propia", fm.CMS]
+        v = pd.DataFrame({"doc": r["doc_numero"], "Receptor": r["Receptor"], "CUIT / Doc.": r["doc_numero"].map(arca.cuit_fmt),
+                          "Facturas": r["Facturas"], "Total": r["Total"], "Canal": r["Canal"]})
+        e = st.data_editor(v, hide_index=True, use_container_width=True, key="fm_arca_receptores",
+                           column_order=["Receptor", "CUIT / Doc.", "Facturas", "Total", "Canal"],
+                           disabled=["Receptor", "CUIT / Doc.", "Facturas", "Total"],
+                           column_config={"Total": st.column_config.NumberColumn("Total", format="localized"),
+                                          "Canal": st.column_config.SelectboxColumn("Canal", options=opciones, required=True)})
+        if st.button("Guardar canales", key="fm_arca_receptores_ok"):
+            x = fm.normalizar(almacen.leer(fm.TABLA_RECEPTORES), fm.TABLA_RECEPTORES)
+            pos = {_digitos(d): k for k, d in enumerate(x["doc"])}
+            filas = []
+            for _, fila in e.iterrows():
+                d = _digitos(fila["doc"])
+                por_nombre = canal_de(fila["Receptor"])
+                if not d:
+                    continue
+                if d in pos:
+                    x.at[pos[d], "canal"] = fila["Canal"]
+                    x.at[pos[d], "nombre"] = fila["Receptor"]
+                elif fila["Canal"] != por_nombre:
+                    filas.append({"id": fm.nuevo_id("RC"), "doc": d, "nombre": fila["Receptor"], "canal": fila["Canal"]})
+            x = pd.concat([x, pd.DataFrame(filas)], ignore_index=True) if filas else x
+            _guardar(st, almacen, [(fm.TABLA_RECEPTORES, x)], "Canales de los receptores guardados.")
+
+
 def render_arca(st: Any, almacen: Any, fac: pd.DataFrame, prof: pd.DataFrame, nombres: list[str], hoy: date) -> None:
     a = preparar_arca(almacen.leer(fm.TABLA_ARCA))
     vista = st.segmented_control("Ver", ["Emitidas", "Recibidas", "Control", "Importar"], default="Emitidas",
@@ -617,16 +693,21 @@ def render_arca(st: Any, almacen: Any, fac: pd.DataFrame, prof: pd.DataFrame, no
     if a.empty:
         st.info("Todavía no hay comprobantes de ARCA. Subí el Excel de Mis Comprobantes de cada profesional en «Importar».")
         return
+    mapa = mapa_receptores(almacen.leer(fm.TABLA_RECEPTORES))
     if vista == "Control":
+        _render_receptores(st, almacen, a, mapa)
         falta = emitidas_sin_cargar(a, fac)
+        falta = falta[falta.apply(lambda r: canal_de(r["contraparte"], r["doc_numero"], mapa) != fm.CMS, axis=1)] \
+            if len(falta) else falta
         if len(falta):
             st.warning(f"{len(falta)} factura(s) emitida(s) en ARCA que no están en «Facturas».")
             st.dataframe(pd.DataFrame({"Profesional": falta["profesional"], "Fecha": falta["_fecha"].dt.strftime("%d/%m/%Y"),
                                        "Comprobante": falta["_comprobante"], "Receptor": falta["contraparte"],
-                                       "Canal": falta["contraparte"].map(canal_de), "Total": falta["_total"]}),
+                                       "Canal": [canal_de(c, d, mapa) for c, d in zip(falta["contraparte"], falta["doc_numero"])],
+                                       "Total": falta["_total"]}),
                          hide_index=True, use_container_width=True)
             if st.button(f"Pasar las {len(falta)} a Facturas", type="primary", key="fm_arca_pasar"):
-                nuevo, n = pasar_emitidas(almacen.leer(fm.TABLA_FACTURAS), a, prof)
+                nuevo, n = pasar_emitidas(almacen.leer(fm.TABLA_FACTURAS), a, prof, mapa=mapa)
                 _guardar(st, almacen, [(fm.TABLA_FACTURAS, nuevo)], f"{n} factura(s) de ARCA pasadas a Facturas.")
         else:
             st.success("Todas las emitidas de ARCA están en «Facturas».")
@@ -665,7 +746,9 @@ def render_arca(st: Any, almacen: Any, fac: pd.DataFrame, prof: pd.DataFrame, no
     otra = "Receptor" if sentido == arca.EMITIDA else "Emisor"
     fm._tabla_pesos(st, pd.DataFrame({
         "Profesional": x["profesional"], "Fecha": x["_fecha"].dt.strftime("%d/%m/%Y"), "Comprobante": x["_comprobante"],
-        otra: x["contraparte"], "CUIT / Doc.": x["doc_numero"].map(arca.cuit_fmt), "Moneda": x["moneda"],
+        otra: x["contraparte"], "CUIT / Doc.": x["doc_numero"].map(arca.cuit_fmt),
+        **({"Canal": [canal_de(c, d, mapa) for c, d in zip(x["contraparte"], x["doc_numero"])]}
+           if sentido == arca.EMITIDA else {}), "Moneda": x["moneda"],
         "Neto": x["_neto_gravado"], "IVA": x["_iva"], "Total": x["_total"]}), ["Neto", "IVA", "Total"])
     with st.expander("Adjuntar el PDF de un comprobante", icon=":material/attach_file:"):
         etiqueta = {i: f"{f:%d/%m/%Y} · {p} · {c} · {fm.pesos(t)}" if pd.notna(f) else c
