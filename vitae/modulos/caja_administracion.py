@@ -217,12 +217,15 @@ def analisis_mensual(d: pd.DataFrame) -> pd.DataFrame:
 def promedios(mensual: pd.DataFrame, hoy: date | None = None) -> dict[str, float]:
     """Promedio mensual del total en pesos: de todo, de los últimos 12 y de los últimos 6 meses cerrados."""
     if mensual.empty:
-        return {"todo": 0.0, "12": 0.0, "6": 0.0, "meses": 0}
+        return {"todo": 0.0, "12": 0.0, "6": 0.0, "meses": 0, "usd_todo": 0.0, "usd_12": 0.0, "usd_6": 0.0}
     actual = str(pd.Period(hoy or date.today(), freq="M"))
     cerrados = mensual[mensual["_mes"] < actual]
     base = cerrados if len(cerrados) else mensual
+    # Los dólares sin cotización no se pasan a pesos: tienen su propio promedio (nunca se suman a los pesos)
+    usd = base["Dólares sin cotización"]
     return {"todo": float(base["Total en pesos"].mean()), "12": float(base.tail(12)["Total en pesos"].mean()),
-            "6": float(base.tail(6)["Total en pesos"].mean()), "meses": int(len(base))}
+            "6": float(base.tail(6)["Total en pesos"].mean()), "meses": int(len(base)),
+            "usd_todo": float(usd.mean()), "usd_12": float(usd.tail(12).mean()), "usd_6": float(usd.tail(6).mean())}
 
 
 # ---------------------------------------------------------------------------
@@ -439,6 +442,7 @@ _CLAVES_IMPORT = {
     "observaciones": ["observaciones", "obs", "nota", "notas", "comentario"],
     "recibo": ["recibo", "n recibo", "nro recibo", "numero de recibo", "n de recibo", "nro", "numero", "comprobante"],
 }
+_COT = re.compile(r"\bcot(?:izacion|izaci[oó]n|\.)?\s*:?\s*\$?\s*(\d[\d.,]*)", re.I)
 MONEDA_COL = "__moneda"  # moneda según el formato de la celda (US$ / $), cuando el Excel lo tiene
 _FECHA_TXT = re.compile(r"^\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}-\d{1,2}-\d{1,2})")
 
@@ -624,8 +628,12 @@ def filas_importables(df: pd.DataFrame, mapa: dict[str, str], *, umbral_usd: flo
         pac, con = _txt(col("paciente")[k]), _txt(col("concepto")[k])
         if _norm(pac).startswith("total") or _norm(con).startswith("total"):
             continue
+        cot = numero(col("cotizacion")[k])
+        if cot <= 0:  # la planilla a veces anota la cotización en el concepto: «( COT 1571 - 600 USD)»
+            mc = _COT.search(con)
+            cot = numero(mc[1]) if mc else 0.0
         base = {"fecha": f[k], "recibo": rec[k], "paciente": pac.upper(), "dni": _txt(col("dni")[k]), "concepto": con,
-                "cotizacion": numero(col("cotizacion")[k]), "observaciones": _txt(col("observaciones")[k])}
+                "cotizacion": cot, "observaciones": _txt(col("observaciones")[k])}
         if mon[k] and imp[k] > 0:
             filas.append({**base, "moneda": mon[k], "importe": imp[k], "moneda_segun": "Columna moneda"})
             continue
@@ -1065,29 +1073,45 @@ def _render_analisis(st: Any, d: pd.DataFrame, hoy: date) -> None:
         st.info("Todavía no hay ingresos para analizar.")
         return
     p = promedios(m, hoy)
-    _kpis(st, [("Promedio mensual", dinero(p["todo"]), f"{p['meses']} meses cerrados"),
-               ("Últimos 12 meses", dinero(p["12"]), "promedio por mes"),
-               ("Últimos 6 meses", dinero(p["6"]), "promedio por mes"),
+    hay_usd = bool((m["Dólares sin cotización"] > 0).any())
+
+    def _mas_usd(k: str) -> str:
+        return f" + {dinero(p[k], 'USD')}" if hay_usd and p[k] else ""
+
+    _kpis(st, [("Promedio mensual", dinero(p["todo"]) + _mas_usd("usd_todo"), f"{p['meses']} meses cerrados"),
+               ("Últimos 12 meses", dinero(p["12"]) + _mas_usd("usd_12"), "promedio por mes"),
+               ("Últimos 6 meses", dinero(p["6"]) + _mas_usd("usd_6"), "promedio por mes"),
                ("Mejor mes", dinero(m["Total en pesos"].max()), nombre_mes_es(m.loc[m["Total en pesos"].idxmax(), "_mes"]))])
-    st.bar_chart(pd.DataFrame({"Total en pesos": m["Total en pesos"].values},
-                              index=pd.DatetimeIndex([pd.Period(x, freq="M").to_timestamp() for x in m["_mes"]], name="Mes")),
-                 height=260)
+    eje = pd.DatetimeIndex([pd.Period(x, freq="M").to_timestamp() for x in m["_mes"]], name="Mes")
+    if hay_usd:
+        c1, c2 = st.columns(2)
+        c1.markdown("##### Pesos")
+        c1.bar_chart(pd.DataFrame({"Pesos": m["Total en pesos"].values}, index=eje), height=240)
+        c2.markdown("##### Dólares")
+        c2.bar_chart(pd.DataFrame({"Dólares": m["Dólares sin cotización"].values}, index=eje), height=240,
+                     color="#2e7d32")
+    else:
+        st.bar_chart(pd.DataFrame({"Total en pesos": m["Total en pesos"].values}, index=eje), height=260)
     vista = m.drop(columns=["_mes"]).iloc[::-1].copy()
     vista["Mes"] = vista["Mes"].map(nombre_mes_es)
     cfg = {c: st.column_config.NumberColumn(c, format="$ %.2f") for c in ("Pesos", "Dólares en pesos", "Total en pesos")}
     cfg["Dólares"] = st.column_config.NumberColumn("Dólares", format="US$ %.2f")
     cfg["Dólares sin cotización"] = st.column_config.NumberColumn("Dólares sin cotización", format="US$ %.2f")
     st.dataframe(vista, hide_index=True, use_container_width=True, column_config=cfg)
-    if (m["Dólares sin cotización"] > 0).any():
-        st.caption("Hay ingresos en dólares sin cotización: no se suman al total en pesos.")
     ing = d[(d["tipo"] == INGRESO) & d["_activo"]]
     if len(ing):
-        por = (ing.assign(c=ing["concepto"].map(lambda t: _txt(t).upper() or "SIN CONCEPTO"))
-               .groupby("c").agg(Recibos=("id", "count"), Pesos=("_en_pesos", "sum")).sort_values("Pesos", ascending=False)
-               .head(15).reset_index().rename(columns={"c": "Concepto"}))
+        sin_cot = (ing["moneda"] == "USD") & (ing["_cotizacion"] <= 0)
+        por = (ing.assign(c=ing["concepto"].map(lambda t: _txt(t).upper() or "SIN CONCEPTO"),
+                          p=ing["_en_pesos"].where(~sin_cot, 0.0), u=ing["_importe"].where(sin_cot, 0.0))
+               .groupby("c").agg(Recibos=("id", "count"), Pesos=("p", "sum"), Dolares=("u", "sum"))
+               .sort_values(["Pesos", "Dolares"], ascending=False).head(15).reset_index()
+               .rename(columns={"c": "Concepto", "Dolares": "Dólares"}))
+        if not hay_usd:
+            por = por.drop(columns=["Dólares"])
         st.markdown("##### Por concepto")
         st.dataframe(por, hide_index=True, use_container_width=True,
-                     column_config={"Pesos": st.column_config.NumberColumn("En pesos", format="$ %.2f")})
+                     column_config={"Pesos": st.column_config.NumberColumn("Pesos", format="$ %.2f"),
+                                    "Dólares": st.column_config.NumberColumn("Dólares", format="US$ %.2f")})
 
 
 def _render_historial(st: Any, leer: Callable[[str], pd.DataFrame]) -> None:
