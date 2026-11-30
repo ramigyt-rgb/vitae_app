@@ -32,6 +32,7 @@ import pandas as pd
 TABLA = "criopreservacion"
 TABLA_MOV = "crio_movimientos"
 TABLA_TARIFAS = "crio_tarifas"
+TABLA_MENSAJES = "crio_mensajes"
 EMPRESA = "Vitae Medicina Reproductiva"
 
 TIPOS_CRIO = ["Embriones", "Óvulos", "Semen"]
@@ -56,8 +57,36 @@ COLUMNAS = ["id", "tipo", "fecha_crio", "paciente", "pareja", "dni", "medico", "
             "planilla", "revisar", "hoja", "creado_por", "creado_el", "modificado_por", "modificado_el"]
 COL_MOV = ["id", "registro_id", "fecha", "tipo", "forma", "meses", "importe", "moneda", "cotizacion", "desde", "hasta",
            "cantidad", "medio", "detalle", "caja_id", "numero_recibo", "estado", "usuario", "creado_el",
-           "anulado_por", "anulado_el", "motivo_anulacion"]
+           "anulado_por", "anulado_el", "motivo_anulacion", "resultado", "proximo"]
 COL_TARIFAS = ["desde", "valor_anual", "usuario", "creado_el"]
+COL_MENSAJES = ["etapa", "texto", "usuario", "creado_el"]
+
+# Comunicación con las pacientes: en qué etapa está cada una (según los días que faltan para el vencimiento),
+# qué mensaje le toca y qué respondió.
+AVISO, RECORDATORIO, VENCIDO, DEUDA = "Aviso", "Recordatorio", "Vencido", "Deuda"
+ETAPAS = [AVISO, RECORDATORIO, VENCIDO, DEUDA]
+DESC_ETAPA = {AVISO: "Vence en 16 a 60 días", RECORDATORIO: "Vence en 15 días o menos",
+              VENCIDO: "Venció hace menos de 3 meses", DEUDA: "Vencido hace más de 3 meses"}
+ENVIADO, RESPONDIO, VA_A_PAGAR, DICE_PAGO = "Enviado", "Respondió", "Va a pagar", "Dice que ya pagó"
+NO_CONTESTA, BAJA_RES, EQUIVOCADO = "No contesta", "Quiere dar de baja", "Dato equivocado"
+RESULTADOS = [ENVIADO, RESPONDIO, VA_A_PAGAR, DICE_PAGO, NO_CONTESTA, BAJA_RES, EQUIVOCADO]
+MENSAJES_BASE = {
+    AVISO: ("Hola {nombre}, ¿cómo estás? Te escribimos de {clinica}. Te recordamos que el mantenimiento anual de "
+            "{que} vence el {fecha}. El valor actual es de {valor_anual} por año (o {valor_6_meses} por 6 meses). "
+            "Podés abonarlo en recepción o por transferencia. ¡Muchas gracias!"),
+    RECORDATORIO: ("Hola {nombre}, te escribimos de {clinica}. El mantenimiento anual de {que} vence el {fecha}. "
+                   "Para mantenerlo al día podés abonar {valor_anual} por año o {valor_6_meses} por 6 meses, en "
+                   "recepción o por transferencia. Si ya lo abonaste, avisanos así lo registramos. ¡Gracias!"),
+    VENCIDO: ("Hola {nombre}, te escribimos de {clinica}. El mantenimiento anual de {que} venció el {fecha}. "
+              "Para regularizarlo, el valor actual es de {valor_anual} por año (o {valor_6_meses} por 6 meses). "
+              "Si tenés alguna duda o querés conversar sobre {que}, respondé este mensaje y te ayudamos."),
+    DEUDA: ("Hola {nombre}, te escribimos de {clinica}. Tenemos pendiente el mantenimiento de {que} desde el "
+            "{fecha} ({anios}, {deuda} al valor actual). Es importante que te comuniques con nosotros para "
+            "regularizarlo o para indicarnos qué querés hacer con {que}. Quedamos atentos."),
+}
+CAMPOS_MENSAJE = {"{nombre}": "nombre de la paciente", "{que}": "«tus embriones criopreservados» / óvulos / semen",
+                  "{fecha}": "fecha de vencimiento", "{valor_anual}": "valor del año", "{valor_6_meses}": "valor de 6 meses",
+                  "{deuda}": "lo que debe", "{anios}": "años que debe", "{clinica}": "Vitae Medicina Reproductiva"}
 EDITABLES = {"tipo": "Tipo", "fecha_crio": "Fecha de crio", "paciente": "Paciente", "pareja": "Pareja", "dni": "DNI",
              "medico": "Médico", "cantidad": "Cantidad", "pgta": "PGTA", "obra_social": "Obra social",
              "telefono": "Teléfono", "mail": "Mail", "primer_anio": "Primer año", "observaciones": "Observaciones"}
@@ -295,6 +324,7 @@ def preparar(raw: pd.DataFrame | None, raw_mov: pd.DataFrame | None = None, hoy:
     mv = mv.assign(_o=range(len(mv))).sort_values(["creado_el", "_o"], kind="mergesort")
     grupos = {k: g for k, g in mv.groupby("registro_id")} if len(mv) else {}
     hasta, usados, ult_pago, ult_aviso, n_pagos = [], [], [], [], []
+    ult_res, ult_medio, prox, corregido = [], [], [], []
     for _, r in x.iterrows():
         g = grupos.get(r["id"], pd.DataFrame(columns=mv.columns))
         act = g[g["estado"] != ANULADO] if len(g) else g
@@ -306,7 +336,21 @@ def preparar(raw: pd.DataFrame | None, raw_mov: pd.DataFrame | None = None, hoy:
         ult_pago.append(max((fecha(f) for f in pagos["fecha"]), default=pd.NaT) if len(pagos) else pd.NaT)
         n_pagos.append(int(len(pagos)))
         av = act[act["tipo"] == CONTACTO] if len(act) else act
-        ult_aviso.append(max((fecha(f) for f in av["fecha"]), default=pd.NaT) if len(av) else pd.NaT)
+        if len(av):
+            av = av.assign(_f=_fechas(av["fecha"]), _k=range(len(av))).sort_values(["_f", "_k"], kind="mergesort")
+            u = av.iloc[-1]
+            ult_aviso.append(u["_f"])
+            ult_res.append(u["resultado"] or ENVIADO)
+            ult_medio.append(u["medio"])
+            prox.append(fecha(u["proximo"]))
+            cambios = act[(act["tipo"] == NOTA) & act["detalle"].str.contains("Teléfono|Mail", regex=True)]
+            corregido.append(bool(len(cambios)) and int(cambios["_o"].max()) > int(u["_o"]))  # cargado después
+        else:
+            ult_aviso.append(pd.NaT)
+            ult_res.append("")
+            ult_medio.append("")
+            prox.append(pd.NaT)
+            corregido.append(False)
     x["_fecha_crio"] = pd.to_datetime(pd.Series([fecha(v) for v in x["fecha_crio"]], index=x.index, dtype=object))
     x["_anio"] = pd.Series([int(f.year) if pd.notna(f) else 0 for f in x["_fecha_crio"]], index=x.index, dtype=int)
     x["_hasta"] = pd.to_datetime(pd.Series(hasta, index=x.index, dtype=object))
@@ -342,8 +386,91 @@ def preparar(raw: pd.DataFrame | None, raw_mov: pd.DataFrame | None = None, hoy:
                                  dtype=int)
     x["_deuda"] = (x["_anios_debe"] * float(tarifa or 0)).astype(float)
     x["_revisar"] = (x["revisar"] != "").astype(bool)
+    x["_ult_resultado"] = pd.Series(ult_res, index=x.index, dtype=object)
+    x["_ult_medio"] = pd.Series(ult_medio, index=x.index, dtype=object)
+    x["_proximo"] = pd.to_datetime(pd.Series(prox, index=x.index, dtype=object))
+    x["_etapa"] = pd.Series([etapa_de(dd) if s in (POR_VENCER, VENCIDA, AL_DIA) else ""
+                             for s, dd in zip(sit, dias)], index=x.index, dtype=object)
+    x["_wa"] = x["telefono"].map(lambda t: bool(telefono_wa(t))).astype(bool)
+    x["_mail_ok"] = x["mail"].map(lambda m: "@" in _txt(m)).astype(bool)
+    equivocado = (x["_ult_resultado"] == EQUIVOCADO) & ~pd.Series(corregido, index=x.index, dtype=bool)
+    x["_corregir"] = ((x["_etapa"] != "") & (equivocado | (~x["_wa"] & ~x["_mail_ok"]))).astype(bool)
+    toca, motivo = [], []
+    for e, h, ua, pr, res, cg in zip(x["_etapa"], x["_hasta"], x["_ult_aviso"], x["_proximo"], x["_ult_resultado"],
+                                     x["_corregir"]):
+        t, m = _toca_avisar(e, h, ua, pr, res, cg, hoy_ts)
+        toca.append(t)
+        motivo.append(m)
+    x["_avisar_hoy"] = pd.Series(toca, index=x.index, dtype=bool)
+    x["_motivo_aviso"] = pd.Series(motivo, index=x.index, dtype=object)
     x["_orden"] = range(len(x))
     return x
+
+
+def etapa_de(dias: float) -> str:
+    """Qué aviso le toca según los días que faltan (negativo = vencida)."""
+    if dias is None or (isinstance(dias, float) and math.isnan(dias)):
+        return ""
+    if dias > DIAS_AVISO:
+        return ""
+    if dias > 15:
+        return AVISO
+    if dias >= 0:
+        return RECORDATORIO
+    return VENCIDO if dias >= -90 else DEUDA
+
+
+def _inicio_etapa(etapa: str, hasta: pd.Timestamp) -> pd.Timestamp:
+    return {AVISO: hasta - pd.Timedelta(days=DIAS_AVISO), RECORDATORIO: hasta - pd.Timedelta(days=15),
+            VENCIDO: hasta + pd.Timedelta(days=1), DEUDA: hasta + pd.Timedelta(days=91)}[etapa]
+
+
+def _toca_avisar(etapa: str, hasta: pd.Timestamp, ult: pd.Timestamp, proximo: pd.Timestamp, resultado: str,
+                 corregir: bool, hoy: pd.Timestamp) -> tuple[bool, str]:
+    """Si hoy hay que escribirle y por qué. Una vez por etapa (aviso, recordatorio, al vencer) y, vencida, cada
+    30 días; si al registrar el aviso se puso «próximo aviso», manda esa fecha."""
+    if not etapa or corregir or resultado == BAJA_RES:
+        return False, ""
+    if pd.notna(proximo) and pd.notna(ult) and proximo > ult:
+        return (True, "seguimiento programado") if proximo <= hoy else (False, "")
+    if pd.isna(ult):
+        return True, "nunca se le avisó"
+    if resultado == EQUIVOCADO:  # ya se corrigió el teléfono o el mail
+        return True, "se corrigió el contacto"
+    if pd.notna(hasta) and ult < _inicio_etapa(etapa, hasta):
+        return True, {AVISO: "se acerca el vencimiento", RECORDATORIO: "vence en menos de 15 días",
+                      VENCIDO: "ya venció", DEUDA: "sigue sin pagar"}[etapa]
+    if etapa in (VENCIDO, DEUDA) and ult <= hoy - pd.Timedelta(days=30):
+        return True, "pasaron 30 días del último aviso"
+    return False, ""
+
+
+def proximo_sugerido(etapa: str, resultado: str, hasta: Any, hoy: date | None = None) -> pd.Timestamp | None:
+    """Cuándo volver a escribirle según lo que pasó (se puede cambiar al registrar)."""
+    hoy_ts = pd.Timestamp(hoy or _hoy())
+    h = fecha(hasta)
+    if resultado in (BAJA_RES, EQUIVOCADO):
+        return None
+    if resultado in (NO_CONTESTA, DICE_PAGO):
+        return hoy_ts + pd.Timedelta(days=3)
+    if resultado in (RESPONDIO, VA_A_PAGAR):
+        return hoy_ts + pd.Timedelta(days=7)
+    if etapa == AVISO and pd.notna(h):
+        return max(h - pd.Timedelta(days=15), hoy_ts + pd.Timedelta(days=1))
+    if etapa == RECORDATORIO and pd.notna(h):
+        return max(h + pd.Timedelta(days=1), hoy_ts + pd.Timedelta(days=1))
+    return hoy_ts + pd.Timedelta(days=30)
+
+
+def para_avisar(d: pd.DataFrame) -> pd.DataFrame:
+    """Las que hay que avisar hoy, en orden: recordatorios (lo más urgente), recién vencidas, avisos, deudas."""
+    x = d[d["_avisar_hoy"]] if len(d) else d
+    if x.empty:
+        return x
+    rango = {RECORDATORIO: 0, VENCIDO: 1, AVISO: 2, DEUDA: 3}
+    clave = [(rango.get(e, 9), (dd if e in (RECORDATORIO, AVISO) else -dd)) for e, dd in zip(x["_etapa"], x["_dias"])]
+    return x.assign(_k1=[c[0] for c in clave], _k2=[c[1] for c in clave]).sort_values(["_k1", "_k2"]).drop(
+        columns=["_k1", "_k2"])
 
 
 def resumen(d: pd.DataFrame, mov: pd.DataFrame | None, hoy: date | None = None) -> dict[str, Any]:
@@ -403,20 +530,56 @@ def _nombre_corto(paciente: str) -> str:
     return (partes[-1] if len(partes) > 1 else p).title()
 
 
-def mensaje_aviso(f: pd.Series | dict[str, Any], tarifa: float, hoy: date | None = None) -> str:
-    hoy_ts = pd.Timestamp(hoy or _hoy())
+def plantillas(raw: pd.DataFrame | None) -> dict[str, str]:
+    """El mensaje de cada etapa: el último guardado o el de base."""
+    out = dict(MENSAJES_BASE)
+    x = _base(raw, COL_MENSAJES)
+    for _, r in x.iterrows():
+        if r["etapa"] in out and r["texto"]:
+            out[r["etapa"]] = r["texto"]
+    return out
+
+
+def guardar_plantillas(raw: pd.DataFrame | None, textos: dict[str, str], usuario: str) -> tuple[pd.DataFrame | None, int]:
+    actuales = plantillas(raw)
+    x = _base(raw, COL_MENSAJES)
+    nuevas = [{"etapa": e, "texto": t.strip(), "usuario": usuario, "creado_el": _ahora()}
+              for e, t in textos.items() if e in ETAPAS and t.strip() and t.strip() != actuales.get(e, "")]
+    if not nuevas:
+        return None, 0
+    return pd.concat([x[COL_MENSAJES], pd.DataFrame(nuevas)], ignore_index=True), len(nuevas)
+
+
+def _que(tipo: str) -> str:
+    return {"Embriones": "tus embriones criopreservados", "Óvulos": "tus óvulos criopreservados",
+            "Semen": "la muestra de semen criopreservada"}.get(_txt(tipo), "lo criopreservado")
+
+
+def armar_mensaje(f: pd.Series | dict[str, Any], plantilla: str, tarifa: float, hoy: date | None = None) -> str:
     hasta = f.get("_hasta")
-    tipo = _txt(f.get("tipo")) or "Embriones"
-    que = {"Embriones": "tus embriones criopreservados", "Óvulos": "tus óvulos criopreservados",
-           "Semen": "la muestra de semen criopreservada"}.get(tipo, "lo criopreservado")
-    if pd.notna(hasta):
-        cuando = (f"venció el {hasta:%d/%m/%Y}" if hasta < hoy_ts else f"vence el {hasta:%d/%m/%Y}")
-    else:
-        cuando = "está pendiente"
-    valor = (f" El valor actual es de {dinero(tarifa)} por año ({dinero(tarifa / 2)} por 6 meses)." if tarifa else "")
-    return (f"Hola {_nombre_corto(f.get('paciente', ''))}, te escribimos de {EMPRESA}. El mantenimiento anual de "
-            f"{que} {cuando}.{valor} Podés abonarlo en recepción o por transferencia. Ante cualquier duda, "
-            "respondé este mensaje. ¡Gracias!")
+    anios = int(f.get("_anios_debe") or 0)
+    valores = {"{nombre}": _nombre_corto(f.get("paciente", "")), "{clinica}": EMPRESA, "{que}": _que(f.get("tipo")),
+               "{fecha}": f"{hasta:%d/%m/%Y}" if pd.notna(hasta) else "la fecha acordada",
+               "{valor_anual}": dinero(tarifa) if tarifa else "el valor vigente",
+               "{valor_6_meses}": dinero(tarifa / 2) if tarifa else "la mitad",
+               "{deuda}": dinero(anios * tarifa) if tarifa and anios else "el saldo",
+               "{anios}": f"{anios} año{'s' if anios != 1 else ''}" if anios else "el período vencido"}
+    texto = plantilla
+    for k, v in valores.items():
+        texto = texto.replace(k, v)
+    return texto
+
+
+def mensaje_aviso(f: pd.Series | dict[str, Any], tarifa: float, hoy: date | None = None,
+                  textos: dict[str, str] | None = None) -> str:
+    """El mensaje que le toca según su etapa (antes de vencer, recordatorio, vencido o deuda)."""
+    hoy_ts = pd.Timestamp(hoy or _hoy())
+    etapa = _txt(f.get("_etapa"))
+    if not etapa:
+        h = f.get("_hasta")
+        etapa = etapa_de((h - hoy_ts).days) if pd.notna(h) else VENCIDO
+        etapa = etapa or AVISO
+    return armar_mensaje(f, (textos or MENSAJES_BASE)[etapa], tarifa, hoy)
 
 
 def link_whatsapp(tel: Any, texto: str) -> str:
@@ -594,8 +757,11 @@ def registrar_uso(mov: pd.DataFrame | None, d: pd.DataFrame, id_: str, *, usuari
 
 
 def registrar_aviso(mov: pd.DataFrame | None, ids: list[str], *, usuario: str, medio: str, detalle: str = "",
-                    fecha_: Any = None) -> pd.DataFrame:
-    return _con(mov, [_mov(i, CONTACTO, usuario, fecha=fecha_ or _hoy(), medio=medio, detalle=detalle) for i in ids])
+                    fecha_: Any = None, resultado: str = ENVIADO, proximo: Any = None) -> pd.DataFrame:
+    """Aviso a una o varias pacientes: por dónde, qué pasó y cuándo volver a escribirle."""
+    prox = _iso(proximo) if proximo is not None else ""
+    return _con(mov, [_mov(i, CONTACTO, usuario, fecha=fecha_ or _hoy(), medio=medio, detalle=detalle,
+                           resultado=resultado if resultado in RESULTADOS else ENVIADO, proximo=prox) for i in ids])
 
 
 def ajustar_vencimiento(mov: pd.DataFrame | None, id_: str, *, usuario: str, hasta: Any, motivo: str
@@ -1128,6 +1294,11 @@ _CSS = """<style>
 .cr-t li{border-left:3px solid #E5D7DE;padding:.25rem 0 .45rem .8rem;margin-left:.3rem;font-size:.9rem}
 .cr-t li b{color:#2A0F1C}.cr-t li i{color:#7a6d73;font-style:normal;font-size:.8rem}
 .cr-t li.an{opacity:.5;text-decoration:line-through}
+.cr-b.az{background:#E3EEF4;color:#2F6F8F}
+.cr-td b{display:block;font-size:.78rem;color:#7a6d73;font-weight:600;text-transform:uppercase;letter-spacing:.03em}
+.cr-td span{display:block;font-size:1.9rem;font-weight:800;line-height:1.1;margin:.15rem 0}
+.cr-td span.mal{color:#B14E5E}.cr-td span.ok{color:#2F7D4F}
+.cr-td i{display:block;font-style:normal;font-size:.8rem;color:#7a6d73;min-height:2.2em}
 </style>"""
 
 _CLASE = {AL_DIA: "ok", POR_VENCER: "amb", VENCIDA: "mal", SIN_DATOS: "gr", BAJA_PEND: "amb", FINALIZADA: "gr"}
@@ -1153,50 +1324,390 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
     aviso = st.session_state.pop("cr_aviso", None)
     if aviso:
         st.success(aviso)
-    ir_a = st.session_state.pop("cr_ir_a", None)
-    if ir_a:
-        st.session_state["cr_sec"] = "Ficha"
-        st.session_state["cr_ficha"] = ir_a
-        st.session_state["cr_fi_sel"] = ir_a
+    ir = st.session_state.pop("cr_ir", None)  # navegación pedida en la vuelta anterior (los widgets ya dibujados no se tocan)
+    if ir:
+        sec_ir, id_ir = ir
+        st.session_state["cr_sec"] = sec_ir
+        if id_ir:
+            st.session_state["cr_ficha"] = id_ir
+            st.session_state.pop("cr_pa_tabla", None)
     tar = leer(TABLA_TARIFAS)
     tarifa = tarifa_vigente(tar, hoy)
     raw, raw_mov = leer(TABLA), leer(TABLA_MOV)
     d = preparar(raw, raw_mov, hoy, tarifa)
-    r = resumen(d, raw_mov, hoy)
-    ctx = {"leer": leer, "guardar": guardar, "usuario": usuario, "es_admin": es_admin, "hoy": hoy, "logo": logo,
-           "tarifa": tarifa, "raw_mov": raw_mov}
-    custodia = " · ".join(f"{v['unidades']} {unidad(t, v['unidades'])}" for t, v in r["por_tipo"].items()) or "—"
-    cob = " · ".join(dinero(v, mo) for mo, v in r["cobrado_mes"].items()) or dinero(0)
-    _kpis(st, [
-        ("En custodia", str(r["crios"]), custodia, ""),
-        ("Al día", str(r["al_dia"]), "mantenimiento pago", "ok"),
-        (f"Vencen en {DIAS_AVISO} días", str(r["por_vencer"]), f"{r['vencen_30']} en los próximos 30", "amb" if r["por_vencer"] else ""),
-        ("Vencidas", str(r["vencidas"]), (f"deben {dinero(r['deuda'])}" if tarifa else "cargá el valor del mantenimiento"),
-         "mal" if r["vencidas"] else ""),
-        ("Cobrado este mes", cob, f"{r['pagos_mes']} pagos", ""),
-    ])
-    if not tarifa:
-        st.warning("Falta el valor del mantenimiento anual: cargalo en «Valor» para calcular lo que se debe.")
     from vitae.modulos import caja_administracion as ca
 
     try:
         cobros = cobros_en_caja(d, raw_mov, leer(ca.TABLA), tarifa)
     except Exception:
         cobros = pd.DataFrame()
-    ctx["cobros"] = cobros
-    secciones = ["Alertas", "Planilla", "Ficha", "Nueva crio"] + (["Cobros en caja"] if len(cobros) else []) + [
-        "Análisis"] + (["Valor", "Importar"] if es_admin else [])
+    try:
+        textos = plantillas(leer(TABLA_MENSAJES))
+    except Exception:
+        textos = dict(MENSAJES_BASE)
+    ctx = {"leer": leer, "guardar": guardar, "usuario": usuario, "es_admin": es_admin, "hoy": hoy, "logo": logo,
+           "tarifa": tarifa, "raw_mov": raw_mov, "cobros": cobros, "textos": textos}
+    cola = para_avisar(d)
+    urgentes = int((cola["_etapa"] != DEUDA).sum()) if len(cola) else 0
+    secciones = ["Hoy", f"Avisos ({urgentes})" if urgentes else "Avisos", "Pacientes", "Nueva crio"]
     if len(cobros):
-        st.info(f"Hay {len(cobros)} cobro(s) de criopreservación en Caja Administración para pasar a cada paciente: "
-                "«Cobros en caja».", icon=":material/link:")
-    sec = st.segmented_control("Sección", secciones, default="Alertas", key="cr_sec", label_visibility="collapsed") or "Alertas"
-    if d.empty and sec not in ("Nueva crio", "Valor", "Importar"):
+        secciones.append(f"Cobros en caja ({len(cobros)})")
+    secciones.append("Análisis")
+    if es_admin:
+        secciones += ["Configuración", "Importar"]
+    pedida = st.session_state.get("cr_sec")
+    if pedida and pedida not in secciones:  # «Avisos» → «Avisos (12)»
+        st.session_state["cr_sec"] = next((x for x in secciones if x.split(" (")[0] == pedida.split(" (")[0]), "Hoy")
+    sec = st.segmented_control("Sección", secciones, default="Hoy", key="cr_sec", label_visibility="collapsed") or "Hoy"
+    base = sec.split(" (")[0]
+    if not tarifa and base in ("Hoy", "Avisos"):
+        st.warning("Falta el valor del mantenimiento anual: sin él los mensajes no dicen cuánto se paga."
+                   + (" Cargalo en «Configuración»." if es_admin else " Pedíselo a Ramiro."))
+    if d.empty and base not in ("Nueva crio", "Configuración", "Importar"):
         st.info("Todavía no hay criopreservaciones." + (" Traé la planilla en «Importar»." if es_admin else ""))
         return
-    if sec not in secciones:
-        sec = "Alertas"
-    {"Alertas": _alertas, "Planilla": _planilla, "Ficha": _ficha, "Nueva crio": _nueva, "Cobros en caja": _cobros,
-     "Análisis": _analisis, "Valor": _valor, "Importar": _importar}[sec](st, d, ctx)
+    {"Hoy": _hoy_pantalla, "Avisos": _avisos, "Pacientes": _pacientes, "Nueva crio": _nueva, "Cobros en caja": _cobros,
+     "Análisis": _analisis, "Configuración": _configuracion, "Importar": _importar}[base](st, d, ctx)
+
+
+def _ir(st: Any, sec: str, id_: str = "") -> None:
+    st.session_state["cr_ir"] = (sec, id_)
+    st.rerun()
+
+
+def _hoy_pantalla(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
+    r = resumen(d, ctx["raw_mov"], ctx["hoy"])
+    custodia = " · ".join(f"{v['unidades']} {unidad(t, v['unidades'])}" for t, v in r["por_tipo"].items()) or "—"
+    cob = " · ".join(dinero(v, mo) for mo, v in r["cobrado_mes"].items()) or dinero(0)
+    _kpis(st, [
+        ("En custodia", f"{r['crios']} crios", custodia, ""),
+        ("Al día", str(r["al_dia"]), "mantenimiento pago", "ok"),
+        ("Vencen en 60 días", str(r["por_vencer"]), f"{r['vencen_30']} en los próximos 30", "amb" if r["por_vencer"] else ""),
+        ("Vencidas", str(r["vencidas"]), (f"deben {dinero(r['deuda'])}" if ctx["tarifa"] else ""),
+         "mal" if r["vencidas"] else ""),
+        ("Cobrado este mes", cob, f"{r['pagos_mes']} pagos", ""),
+    ])
+    cola = para_avisar(d)
+    corregir = d[d["_corregir"]]
+    revisar = d[d["_revisar"] & (d["_situacion"] != FINALIZADA)]
+    bajas = d[d["_situacion"] == BAJA_PEND]
+    st.markdown("##### Para hacer hoy")
+    urg = cola[cola["_etapa"] != DEUDA] if len(cola) else cola
+    viejas = int((cola["_etapa"] == DEUDA).sum()) if len(cola) else 0
+    tareas = [
+        ("Avisos para enviar", len(urg), " · ".join(f"{int((urg['_etapa'] == e).sum())} {e.lower()}"
+                                                    for e in (RECORDATORIO, VENCIDO, AVISO) if (urg["_etapa"] == e).any())
+         + (f" · y {viejas} deudas viejas" if viejas else ""), "Empezar", "Avisos", ":material/campaign:"),
+        ("Cobros en caja para pasar", len(ctx["cobros"]), "recibos de crio de Caja Administración", "Ver",
+         "Cobros en caja", ":material/link:"),
+        ("Contacto a corregir", len(corregir), "sin teléfono ni mail, o dato equivocado", "Ver", "Pacientes",
+         ":material/contact_phone:"),
+        ("Para revisar", len(revisar), "datos de la planilla que no cierran", "Ver", "Pacientes", ":material/rule:"),
+    ]
+    cols = st.columns(len(tareas))
+    for col, (titulo, n, sub, boton, destino, icono) in zip(cols, tareas):
+        with col.container(border=True):
+            st.markdown(f'<div class="cr-td"><b>{_e(titulo)}</b><span class="{"mal" if n else "ok"}">{n}</span>'
+                        f"<i>{_e(sub) if n else 'nada pendiente'}</i></div>", unsafe_allow_html=True)
+            if n and st.button(boton, key=f"cr_hoy_{destino}_{titulo}", icon=icono, use_container_width=True):
+                if titulo == "Contacto a corregir":
+                    st.session_state["cr_pa_sit"] = "Contacto a corregir"
+                elif titulo == "Para revisar":
+                    st.session_state["cr_pa_sit"] = "A revisar"
+                _ir(st, destino)
+    prox = d[(d["_situacion"] == POR_VENCER) & (d["_dias"] <= 30)].sort_values("_dias")
+    if len(prox):
+        st.markdown("##### Vencen en los próximos 30 días")
+        _tabla_breve(st, prox, "cr_hoy_prox")
+    if len(bajas):
+        st.markdown("##### Bajas pendientes")
+        _tabla_breve(st, bajas, "cr_hoy_bajas", motivo=True)
+
+
+def _tabla_breve(st: Any, x: pd.DataFrame, key: str, motivo: bool = False) -> None:
+    vista = pd.DataFrame({"Paciente": x["paciente"].values, "Tipo": x["tipo"].values,
+                          "Vence": x["_hasta"].dt.strftime("%d/%m/%Y").fillna("").values,
+                          "Días": [("" if pd.isna(v) else int(v)) for v in x["_dias"]],
+                          "Último aviso": x["_ult_aviso"].dt.strftime("%d/%m/%Y").fillna("").values,
+                          "Respuesta": x["_ult_resultado"].values})
+    if motivo:
+        vista["Motivo"] = x["motivo_estado"].values
+    ev = st.dataframe(vista, hide_index=True, use_container_width=True, on_select="rerun", selection_mode="single-row",
+                      key=key)
+    sel = _seleccion(ev)
+    if sel and sel[0] < len(x) and st.button(f"Abrir ficha de {x.iloc[sel[0]]['paciente']}", key=f"{key}_abrir",
+                                             icon=":material/folder_open:"):
+        _ir(st, "Pacientes", x.iloc[sel[0]]["id"])
+
+
+def _avisos(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
+    cola_total = para_avisar(d)
+    c1, c2 = st.columns([3, 2])
+    urg = cola_total[cola_total["_etapa"] != DEUDA] if len(cola_total) else cola_total
+    opciones = [f"Urgentes ({len(urg)})"] + [f"{e} ({int((cola_total['_etapa'] == e).sum())})" for e in ETAPAS
+                                              if (cola_total["_etapa"] == e).any()]
+    filtro = c1.pills("Etapa", opciones, default=opciones[0], key="cr_av_etapa", label_visibility="collapsed",
+                      help="Urgentes: recordatorios, recién vencidas y avisos. Deuda: vencidas hace más de 3 meses.") \
+        or opciones[0]
+    modo = c2.segmented_control("Modo", ["Una por una", "Lista"], default="Una por una", key="cr_av_modo",
+                                label_visibility="collapsed") or "Una por una"
+    nombre = filtro.split(" (")[0]
+    cola = urg if nombre == "Urgentes" else cola_total[cola_total["_etapa"] == nombre]
+    if cola.empty:
+        viejas = int((cola_total["_etapa"] == DEUDA).sum()) if len(cola_total) else 0
+        st.success("No hay avisos urgentes para hoy." + (f" Quedan {viejas} deudas viejas en «Deuda»." if viejas else
+                                                          " Las próximas aparecen solas cuando les toque."))
+        prox = d[d["_proximo"].notna() & (d["_proximo"] > pd.Timestamp(ctx["hoy"]))].sort_values("_proximo").head(10)
+        if len(prox):
+            st.markdown("##### Próximos seguimientos")
+            st.dataframe(pd.DataFrame({"Paciente": prox["paciente"], "Volver a escribir": prox["_proximo"].dt.strftime("%d/%m/%Y"),
+                                       "Respuesta": prox["_ult_resultado"]}), hide_index=True, use_container_width=True)
+        return
+    if modo == "Lista":
+        _avisos_lista(st, cola, ctx)
+        return
+    i = int(st.session_state.get("cr_av_i", 0))
+    i = min(max(i, 0), len(cola) - 1)
+    st.session_state["cr_av_i"] = i
+    f = cola.iloc[i]
+    c3, c4, c5 = st.columns([1, 4, 1])
+    if c3.button("Anterior", key="cr_av_ant", icon=":material/chevron_left:", disabled=i == 0, use_container_width=True):
+        st.session_state["cr_av_i"] = i - 1
+        st.rerun()
+    c4.progress((i + 1) / len(cola), text=f"Paciente {i + 1} de {len(cola)} · {_e(f['_motivo_aviso'])}")
+    if c5.button("Saltar", key="cr_av_sig", icon=":material/chevron_right:", disabled=i >= len(cola) - 1,
+                 use_container_width=True):
+        st.session_state["cr_av_i"] = i + 1
+        st.rerun()
+    _tarjeta_aviso(st, f, ctx, key=f"cr_av_{f['id']}", en_cola=True)
+
+
+def _avisos_lista(st: Any, cola: pd.DataFrame, ctx: dict[str, Any]) -> None:
+    msj = [mensaje_aviso(f, ctx["tarifa"], ctx["hoy"], ctx["textos"]) for _, f in cola.iterrows()]
+    vista = pd.DataFrame({
+        "Paciente": cola["paciente"].values, "Etapa": cola["_etapa"].values,
+        "Vence": cola["_hasta"].dt.strftime("%d/%m/%Y").fillna("").values,
+        "Días": [("" if pd.isna(v) else int(v)) for v in cola["_dias"]],
+        "Último aviso": cola["_ult_aviso"].dt.strftime("%d/%m/%Y").fillna("—").values,
+        "WhatsApp": [link_whatsapp(t, m) or None for t, m in zip(cola["telefono"], msj)],
+        "Mail": [link_mail(ml, m) or None for ml, m in zip(cola["mail"], msj)],
+        "Por qué": cola["_motivo_aviso"].values})
+    cc = st.column_config
+    ev = st.dataframe(vista, hide_index=True, use_container_width=True, on_select="rerun", selection_mode="multi-row",
+                      key="cr_av_lista", column_config={"WhatsApp": cc.LinkColumn("WhatsApp", display_text="Enviar"),
+                                                         "Mail": cc.LinkColumn("Mail", display_text="Escribir")})
+    sel = [i for i in _seleccion(ev) if i < len(cola)]
+    if not sel:
+        st.caption("Tocá «Enviar» para abrir WhatsApp con el mensaje armado; después marcá las enviadas.")
+        return
+    ids = [cola.iloc[i]["id"] for i in sel]
+    c1, c2 = st.columns([2, 3])
+    medio = c1.selectbox("Medio", MEDIOS, key="cr_av_l_medio", label_visibility="collapsed")
+    if c2.button(f"Marcar {len(ids)} como enviados", key="cr_av_l_ok", type="primary", icon=":material/done_all:",
+                 use_container_width=True):
+        prox = {i: proximo_sugerido(e, ENVIADO, h, ctx["hoy"]) for i, e, h in
+                zip(cola["id"], cola["_etapa"], cola["_hasta"])}
+        nuevo = ctx["raw_mov"]
+        for id_ in ids:
+            nuevo = registrar_aviso(nuevo, [id_], usuario=ctx["usuario"], medio=medio, resultado=ENVIADO,
+                                    proximo=prox.get(id_), detalle=f"Aviso: {cola.set_index('id').loc[id_, '_etapa'].lower()}")
+        _guardar(st, ctx, [(TABLA_MOV, nuevo)], f"{len(ids)} aviso(s) registrados.")
+
+
+def _cabecera(st: Any, f: pd.Series, extra: str = "") -> None:
+    sit = f["_situacion"]
+    dias = f["_dias"]
+    cuando = ("" if pd.isna(dias) else (f"venció hace {int(-dias)} días" if dias < 0 else
+                                        "vence hoy" if dias == 0 else f"vence en {int(dias)} días"))
+    cant = "" if pd.isna(f["_cantidad"]) else (
+        f"{int(f['_quedan'])} de {int(f['_cantidad'])} {unidad(f['tipo'], f['_cantidad'])}" if f["_usados"]
+        else f"{int(f['_cantidad'])} {unidad(f['tipo'], f['_cantidad'])}")
+    ult = (f"{f['_ult_aviso']:%d/%m/%Y} por {f['_ult_medio'] or 'aviso'} · {f['_ult_resultado']}"
+           if pd.notna(f["_ult_aviso"]) else "nunca")
+    datos = [("Criopreservado", f"{fmt_fecha(f['fecha_crio']) or '—'} · {cant or '?'}"),
+             ("Cubierto hasta", fmt_fecha(f["_hasta"]) or "—"),
+             ("Debe", (f"{f['_anios_debe']} año(s) · {dinero(f['_deuda'])}" if f["_anios_debe"] else "nada")),
+             ("Obra social", f["obra_social"] or "—"), ("Teléfono", f["telefono"] or "—"), ("Mail", f["mail"] or "—"),
+             ("Último aviso", ult)]
+    if pd.notna(f["_proximo"]) and pd.notna(f["_ult_aviso"]) and f["_proximo"] > f["_ult_aviso"]:
+        datos.append(("Volver a escribir", fmt_fecha(f["_proximo"])))
+    st.markdown(
+        f'<div class="cr-f"><h3>{_e(f["paciente"])}{(" / " + _e(f["pareja"])) if f["pareja"] else ""}'
+        f'<span class="cr-b {_CLASE.get(sit, "gr")}">{_e(sit)}</span>'
+        + (f'<span class="cr-b az">{_e(f["_etapa"])}</span>' if f["_etapa"] and sit != AL_DIA else "")
+        + f'</h3><div class="sub">{_e(f["tipo"])} · {_e(cuando)}{(" · " + _e(f["motivo_estado"])) if f["motivo_estado"] else ""}'
+        f'{(" · " + _e(extra)) if extra else ""}</div>'
+        '<div class="g">' + "".join(f"<div><b>{_e(k)}</b><span>{_e(v)}</span></div>" for k, v in datos) + "</div>"
+        + (f'<div class="sub" style="margin-top:.6rem">{_e(f["observaciones"])}</div>' if f["observaciones"] else "")
+        + "</div>", unsafe_allow_html=True)
+
+
+def _tarjeta_aviso(st: Any, f: pd.Series, ctx: dict[str, Any], key: str, en_cola: bool = False) -> None:
+    """La paciente, el mensaje que le toca listo para mandar y qué pasó (con cuándo volver a escribirle)."""
+    if en_cola:
+        _cabecera(st, f)
+    etapa = f["_etapa"] or (VENCIDO if f["_situacion"] == VENCIDA else AVISO)
+    etapa = st.segmented_control("Mensaje", ETAPAS, default=etapa, key=f"{key}_et",
+                                 help="Se elige solo según el vencimiento; podés usar otro.") or etapa
+    texto = st.text_area("Mensaje", value=armar_mensaje(f, ctx["textos"][etapa], ctx["tarifa"], ctx["hoy"]),
+                         height=150, key=f"{key}_txt_{etapa}", label_visibility="collapsed")
+    wa, ml = link_whatsapp(f["telefono"], texto), link_mail(f["mail"], texto)
+    tel = re.sub(r"\D", "", _txt(f["telefono"]).split("/")[0])
+    c1, c2, c3 = st.columns(3)
+    if wa:
+        c1.link_button("WhatsApp", wa, icon=":material/chat:", use_container_width=True, type="primary")
+    else:
+        c1.button("Sin WhatsApp", key=f"{key}_nowa", disabled=True, use_container_width=True)
+    if ml:
+        c2.link_button("Mail", ml, icon=":material/mail:", use_container_width=True)
+    else:
+        c2.button("Sin mail", key=f"{key}_noml", disabled=True, use_container_width=True)
+    if len(tel) >= 8:
+        c3.link_button("Llamar", f"tel:{tel}", icon=":material/call:", use_container_width=True)
+    with st.expander("Copiar el mensaje (para otra app)"):
+        st.code(texto, language=None, wrap_lines=True)
+    st.markdown("**¿Qué pasó?**")
+    res = st.pills("Resultado", RESULTADOS, default=ENVIADO, key=f"{key}_res", label_visibility="collapsed") or ENVIADO
+    sug = proximo_sugerido(etapa, res, f["_hasta"], ctx["hoy"])
+    c4, c5, c6 = st.columns([2, 2, 3])
+    medio = c4.selectbox("Por dónde", MEDIOS, key=f"{key}_medio")
+    prox = None
+    if sug is not None:
+        prox = c5.date_input("Volver a escribir", value=sug.date(), format="DD/MM/YYYY", key=f"{key}_prox_{res}_{etapa}")
+    nota = c6.text_input("Nota", key=f"{key}_nota", placeholder="Paga el viernes, pide el CBU…")
+    if res == DICE_PAGO:
+        st.info("Si el pago ya está, registralo en la ficha («Cobrar») o en «Cobros en caja».")
+    if res == BAJA_RES:
+        st.warning("Queda como «Baja pendiente» y no se le escribe más hasta que se resuelva.")
+    if res == EQUIVOCADO:
+        st.warning("Queda en «Contacto a corregir» hasta que se cambie el teléfono o el mail.")
+    etiqueta = "Guardar y seguir" if en_cola else "Guardar aviso"
+    if st.button(etiqueta, type="primary", key=f"{key}_ok", icon=":material/done:", use_container_width=en_cola):
+        nuevo = registrar_aviso(ctx["raw_mov"], [f["id"]], usuario=ctx["usuario"], medio=medio, resultado=res,
+                                proximo=prox, detalle=" · ".join(t for t in (f"Aviso: {etapa.lower()}", nota) if t))
+        pestanas: list[tuple[str, pd.DataFrame | None]] = [(TABLA_MOV, nuevo)]
+        if res == BAJA_RES:
+            x, nuevo2, err = cambiar_estado(ctx["leer"](TABLA), nuevo, f["id"], BAJA_PEND, nota or "Quiere dar de baja",
+                                            usuario=ctx["usuario"])
+            if not err:
+                pestanas = [(TABLA, x), (TABLA_MOV, nuevo2)]
+        _guardar(st, ctx, pestanas, f"Aviso a {f['paciente']} registrado.")
+
+
+def _pacientes(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
+    c1, c2, c3 = st.columns([3, 2, 2])
+    q = c1.text_input("Buscar", key="cr_pa_q", placeholder="Paciente, DNI, teléfono, médico, obra social…",
+                      label_visibility="collapsed")
+    sits = ["Todas", AL_DIA, POR_VENCER, VENCIDA, SIN_DATOS, BAJA_PEND, FINALIZADA, "Contacto a corregir", "A revisar"]
+    sit = c2.selectbox("Situación", sits, key="cr_pa_sit", label_visibility="collapsed")
+    anios = sorted({int(a) for a in d["_anio"] if a}, reverse=True)
+    anio = c3.selectbox("Año de crio", ["Todos los años"] + anios, key="cr_pa_anio", label_visibility="collapsed")
+    x = _filtro_tipo(st, d, "cr_pa_tipo")
+    if q:
+        nq = _norm(q)
+        texto = (x["paciente"] + " " + x["pareja"] + " " + x["dni"] + " " + x["telefono"] + " " + x["medico"]
+                 + " " + x["obra_social"]).map(_norm)
+        x = x[texto.str.contains(nq, regex=False)]
+    if sit == "Contacto a corregir":
+        x = x[x["_corregir"]]
+    elif sit == "A revisar":
+        x = x[x["_revisar"] & (x["_situacion"] != FINALIZADA)]
+    elif sit != "Todas":
+        x = x[x["_situacion"] == sit]
+    if anio != "Todos los años":
+        x = x[x["_anio"] == anio]
+    x = x.sort_values(["_fecha_crio", "_orden"], ascending=[False, True], na_position="last")
+    vista = pd.DataFrame({
+        "Paciente": (x["paciente"] + x["pareja"].map(lambda p: f" / {p}" if p else "")).values,
+        "Tipo": x["tipo"].values,
+        "Cant.": [("" if pd.isna(c) else (int(q_) if pd.notna(q_) else int(c))) for c, q_ in zip(x["_cantidad"], x["_quedan"])],
+        "Crio": x["_fecha_crio"].dt.strftime("%d/%m/%Y").fillna("").values,
+        "Cubierto hasta": x["_hasta"].dt.strftime("%d/%m/%Y").fillna("").values,
+        "Situación": x["_situacion"].values,
+        "Debe": [dinero(v) if v else "" for v in x["_deuda"]],
+        "Obra social": x["obra_social"].values,
+        "Último aviso": x["_ult_aviso"].dt.strftime("%d/%m/%Y").fillna("").values,
+        "Revisar": [(r or ("contacto" if c else "")) for r, c in zip(x["revisar"], x["_corregir"])],
+    })
+    if sit not in ("A revisar", "Contacto a corregir"):
+        vista = vista.drop(columns=["Revisar"])
+
+    def color(s: pd.Series) -> list[str]:
+        c = {AL_DIA: "color:#2F7D4F;font-weight:600", POR_VENCER: "color:#9A6A1E;font-weight:600",
+             VENCIDA: "color:#B14E5E;font-weight:700", BAJA_PEND: "color:#9A6A1E", FINALIZADA: "color:#8A7F85"}
+        return [c.get(v, "") for v in s]
+
+    try:
+        estilo = vista.style.apply(color, subset=["Situación"])
+    except Exception:
+        estilo = vista
+    st.caption(f"{len(x)} crios · {int(x['_quedan'].fillna(x['_cantidad']).fillna(0).sum())} en custodia · "
+               "tocá una fila para ver la ficha")
+    ev = st.dataframe(estilo, hide_index=True, use_container_width=True, on_select="rerun", selection_mode="single-row",
+                      key="cr_pa_tabla", height=min(36 * (len(vista) + 1) + 4, 420))
+    sel = _seleccion(ev)
+    if sel and sel[0] < len(x):
+        st.session_state["cr_ficha"] = x.iloc[sel[0]]["id"]
+    c4, c5 = st.columns([1, 3])
+    c4.download_button("Excel", data=excel(d, ctx["raw_mov"]), file_name=f"criopreservacion_{ctx['hoy']:%Y%m%d}.xlsx",
+                       icon=":material/download:", key="cr_pa_xls", use_container_width=True,
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    id_ = st.session_state.get("cr_ficha")
+    if id_ in set(d["id"]):
+        st.divider()
+        _ficha(st, d, d[d["id"] == id_].iloc[0], ctx)
+
+
+def _ficha(st: Any, d: pd.DataFrame, f: pd.Series, ctx: dict[str, Any]) -> None:
+    mov = normalizar_mov(ctx["raw_mov"])
+    mv = mov[mov["registro_id"] == f["id"]]
+    otras = d[(d["id"] != f["id"]) & (d["paciente"] == f["paciente"]) & (d["paciente"] != "")]
+    _cabecera(st, f)
+    if f["revisar"]:
+        st.warning(f"Revisar de la planilla: {f['revisar']}.")
+    if f["_corregir"]:
+        st.warning("Contacto a corregir: " + ("el último aviso dio «dato equivocado»." if f["_ult_resultado"] == EQUIVOCADO
+                                               else "no tiene teléfono ni mail válidos.") + " Cambialo en «Datos».")
+    if len(otras):
+        st.info("Tiene otra(s) crio(s): " + " · ".join(
+            f"{t} {fc:%d/%m/%Y}" if pd.notna(fc) else t for t, fc in zip(otras["tipo"], otras["_fecha_crio"])))
+    tabs = st.tabs(["Avisar", "Cobrar", "Historia", "Usos y estado", "Datos"])
+    with tabs[0]:
+        _tarjeta_aviso(st, f, ctx, key=f"cr_fa_{f['id']}")
+    with tabs[1]:
+        _cobrar(st, f, ctx)
+    with tabs[2]:
+        _historia(st, f, mv, ctx)
+    with tabs[3]:
+        _usar(st, f, d, ctx)
+    with tabs[4]:
+        _editar(st, f, ctx)
+
+
+def _configuracion(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
+    st.markdown("##### Valor del mantenimiento")
+    _valor(st, d, ctx)
+    st.markdown("##### Mensajes a las pacientes")
+    st.caption("Campos que se completan solos: " + " · ".join(f"{k} = {v}" for k, v in CAMPOS_MENSAJE.items()))
+    ejemplo = d[d["_etapa"] != ""].head(1)
+    with st.form("cr_msj"):
+        nuevos = {}
+        for e in ETAPAS:
+            nuevos[e] = st.text_area(f"{e} · {DESC_ETAPA[e]}", value=ctx["textos"][e], height=110, key=f"cr_msj_{e}")
+        c1, c2 = st.columns(2)
+        ok = c1.form_submit_button("Guardar mensajes", type="primary")
+        base = c2.form_submit_button("Volver a los mensajes de base")
+    if len(ejemplo):
+        with st.expander("Cómo queda con una paciente"):
+            for e in ETAPAS:
+                st.markdown(f"**{e}**")
+                st.write(armar_mensaje(ejemplo.iloc[0], ctx["textos"][e], ctx["tarifa"], ctx["hoy"]))
+    if ok or base:
+        x, n = guardar_plantillas(ctx["leer"](TABLA_MENSAJES), dict(MENSAJES_BASE) if base else nuevos, ctx["usuario"])
+        if not n:
+            st.info("No hay cambios.")
+        else:
+            _guardar(st, ctx, [(TABLA_MENSAJES, x)], "Mensajes guardados.")
 
 
 def _cobros(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
@@ -1244,12 +1755,6 @@ def _filtro_tipo(st: Any, d: pd.DataFrame, key: str) -> pd.DataFrame:
     return d if t == "Todos" else d[d["tipo"] == t]
 
 
-def _abrir_ficha(st: Any, id_: str) -> None:
-    # Los widgets ya dibujados no se pueden cambiar en esta vuelta: se pide y se aplica al empezar la próxima
-    st.session_state["cr_ir_a"] = id_
-    st.rerun()
-
-
 def _seleccion(ev: Any) -> list[int]:
     try:
         return list(ev.selection.rows)  # type: ignore[union-attr]
@@ -1258,155 +1763,6 @@ def _seleccion(ev: Any) -> list[int]:
             return list(ev["selection"]["rows"])  # type: ignore[index]
         except Exception:
             return []
-
-
-def _alertas(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
-    hoy, tarifa = ctx["hoy"], ctx["tarifa"]
-    d = _filtro_tipo(st, d, "cr_al_tipo")
-    grupos = {
-        "Vencidas": d[d["_situacion"] == VENCIDA].sort_values("_dias"),
-        f"Vencen en {DIAS_AVISO} días": d[d["_situacion"] == POR_VENCER].sort_values("_dias"),
-        "Sin datos": d[d["_situacion"] == SIN_DATOS],
-        "Baja pendiente": d[d["_situacion"] == BAJA_PEND],
-        "A revisar": d[d["_revisar"] & (d["_situacion"] != FINALIZADA)],
-    }
-    opciones = [f"{k} ({len(v)})" for k, v in grupos.items()]
-    el = st.segmented_control("Lista", opciones, default=opciones[0], key="cr_al_lista",
-                              label_visibility="collapsed") or opciones[0]
-    nombre = el.rsplit(" (", 1)[0]
-    x = grupos[nombre]
-    if x.empty:
-        st.success("Nada en esta lista.")
-        return
-    msj = [mensaje_aviso(f, tarifa, hoy) for _, f in x.iterrows()]
-    vista = pd.DataFrame({
-        "Paciente": x["paciente"].values, "Tipo": x["tipo"].values,
-        "Cant.": [("" if pd.isna(q) else int(q)) for q in x["_quedan"].fillna(x["_cantidad"])],
-        "Crio": x["_fecha_crio"].dt.strftime("%d/%m/%Y").fillna("").values,
-        "Cubierto hasta": x["_hasta"].dt.strftime("%d/%m/%Y").fillna("").values,
-        "Días": [("" if pd.isna(v) else int(v)) for v in x["_dias"]],
-        "Debe": [dinero(v) if v else "" for v in x["_deuda"]],
-        "Obra social": x["obra_social"].values,
-        "Último aviso": x["_ult_aviso"].dt.strftime("%d/%m/%Y").fillna("").values,
-        "WhatsApp": [link_whatsapp(t, m) or None for t, m in zip(x["telefono"], msj)],
-        "Mail": [link_mail(ml, m) or None for ml, m in zip(x["mail"], msj)],
-        "Detalle": [(f"{mo}" if mo else rv) for mo, rv in zip(x["motivo_estado"], x["revisar"])],
-    })
-    if nombre not in ("Baja pendiente", "A revisar"):
-        vista = vista.drop(columns=["Detalle"])
-    cc = st.column_config
-    ev = st.dataframe(vista, hide_index=True, use_container_width=True, on_select="rerun", selection_mode="multi-row",
-                      key=f"cr_al_tabla_{nombre}",
-                      column_config={"WhatsApp": cc.LinkColumn("WhatsApp", display_text="Enviar"),
-                                     "Mail": cc.LinkColumn("Mail", display_text="Escribir"),
-                                     "Días": cc.NumberColumn("Días", help="Negativo = días vencida")})
-    sel = _seleccion(ev)
-    ids = [x.iloc[i]["id"] for i in sel if i < len(x)]
-    if not ids:
-        return
-    c1, c2, c3 = st.columns([2, 2, 3])
-    if len(ids) == 1 and c1.button("Abrir ficha", key="cr_al_ficha", icon=":material/folder_open:",
-                                   use_container_width=True):
-        _abrir_ficha(st, ids[0])
-    medio = c2.selectbox("Medio", MEDIOS, key="cr_al_medio", label_visibility="collapsed")
-    if c3.button(f"Registrar aviso enviado ({len(ids)})", key="cr_al_av", type="primary", icon=":material/done_all:",
-                 use_container_width=True):
-        nuevo = registrar_aviso(ctx["raw_mov"], ids, usuario=ctx["usuario"], medio=medio, detalle="Aviso de mantenimiento")
-        _guardar(st, ctx, [(TABLA_MOV, nuevo)], f"Aviso registrado a {len(ids)} paciente(s).")
-
-
-def _planilla(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
-    c1, c2, c3 = st.columns([3, 2, 2])
-    q = c1.text_input("Buscar", key="cr_pl_q", placeholder="Paciente, DNI, médico, obra social…",
-                      label_visibility="collapsed")
-    anios = sorted({int(a) for a in d["_anio"] if a}, reverse=True)
-    anio = c2.selectbox("Año de crio", ["Todos"] + anios, key="cr_pl_anio", label_visibility="collapsed")
-    sits = [AL_DIA, POR_VENCER, VENCIDA, SIN_DATOS, BAJA_PEND, FINALIZADA]
-    sit = c3.selectbox("Situación", ["Todas"] + sits, key="cr_pl_sit", label_visibility="collapsed")
-    x = _filtro_tipo(st, d, "cr_pl_tipo")
-    if q:
-        nq = _norm(q)
-        texto = (x["paciente"] + " " + x["pareja"] + " " + x["dni"] + " " + x["medico"] + " " + x["obra_social"]).map(_norm)
-        x = x[texto.str.contains(nq, regex=False)]
-    if anio != "Todos":
-        x = x[x["_anio"] == anio]
-    if sit != "Todas":
-        x = x[x["_situacion"] == sit]
-    x = x.sort_values(["_fecha_crio", "_orden"], ascending=[False, True], na_position="last")
-    st.caption(f"{len(x)} crios · {int(x['_quedan'].fillna(x['_cantidad']).fillna(0).sum())} en custodia")
-    vista = tabla_planilla(x)
-
-    def color(s: pd.Series) -> list[str]:
-        c = {AL_DIA: "color:#2F7D4F;font-weight:600", POR_VENCER: "color:#9A6A1E;font-weight:600",
-             VENCIDA: "color:#B14E5E;font-weight:700", BAJA_PEND: "color:#9A6A1E", FINALIZADA: "color:#8A7F85"}
-        return [c.get(v, "") for v in s]
-
-    try:
-        estilo = vista.style.apply(color, subset=["Situación"])
-    except Exception:
-        estilo = vista
-    ev = st.dataframe(estilo, hide_index=True, use_container_width=True, on_select="rerun", selection_mode="single-row",
-                      key="cr_pl_tabla", height=min(36 * (len(vista) + 1) + 4, 640))
-    sel = _seleccion(ev)
-    if sel and sel[0] < len(x):
-        if st.button(f"Abrir ficha de {x.iloc[sel[0]]['paciente']}", key="cr_pl_abrir", type="primary",
-                     icon=":material/folder_open:"):
-            _abrir_ficha(st, x.iloc[sel[0]]["id"])
-    st.download_button("Descargar Excel", data=excel(d, ctx["raw_mov"]), file_name=f"criopreservacion_{ctx['hoy']:%Y%m%d}.xlsx",
-                       icon=":material/download:", key="cr_pl_xls",
-                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-
-
-def _ficha(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
-    orden = d.sort_values(["paciente", "_fecha_crio"])
-    ids = list(orden["id"])
-    etiquetas = {i: f"{p}{(' / ' + pa) if pa else ''} · {t} · {fc}" for i, p, pa, t, fc in
-                 zip(orden["id"], orden["paciente"], orden["pareja"], orden["tipo"],
-                     orden["_fecha_crio"].dt.strftime("%d/%m/%Y").fillna("sin fecha"))}
-    actual = st.session_state.get("cr_ficha")
-    id_ = st.selectbox("Paciente", ids, index=ids.index(actual) if actual in ids else 0, key="cr_fi_sel",
-                       format_func=lambda i: etiquetas.get(i, i), label_visibility="collapsed")
-    st.session_state["cr_ficha"] = id_
-    f = d[d["id"] == id_].iloc[0]
-    mov = normalizar_mov(ctx["raw_mov"])
-    mv = mov[mov["registro_id"] == id_]
-    otras = d[(d["id"] != id_) & (d["paciente"] == f["paciente"]) & (d["paciente"] != "")]
-    sit = f["_situacion"]
-    cant = "" if pd.isna(f["_cantidad"]) else (
-        f"{int(f['_quedan'])} de {int(f['_cantidad'])} {unidad(f['tipo'], f['_cantidad'])}" if f["_usados"]
-        else f"{int(f['_cantidad'])} {unidad(f['tipo'], f['_cantidad'])}")
-    dias = f["_dias"]
-    cuando = ("" if pd.isna(dias) else (f"venció hace {int(-dias)} días" if dias < 0 else f"vence en {int(dias)} días"))
-    datos = [("Fecha de crio", fmt_fecha(f["fecha_crio"])), ("Cantidad", cant or "—"), ("PGTA", f["pgta"] or "—"),
-             ("Médico", f["medico"] or "—"), ("DNI", f["dni"] or "—"), ("Obra social", f["obra_social"] or "—"),
-             ("Primer año", f["primer_anio"] or "—"), ("Cubierto hasta", fmt_fecha(f["_hasta"]) or "—"),
-             ("Debe", (f"{f['_anios_debe']} año(s) · {dinero(f['_deuda'])}" if f["_anios_debe"] else "—")),
-             ("Teléfono", f["telefono"] or "—"), ("Mail", f["mail"] or "—"),
-             ("Último aviso", fmt_fecha(f["_ult_aviso"]) or "—")]
-    st.markdown(
-        f'<div class="cr-f"><h3>{_e(f["paciente"])}{(" / " + _e(f["pareja"])) if f["pareja"] else ""}'
-        f'<span class="cr-b {_CLASE.get(sit, "gr")}">{_e(sit)}</span></h3>'
-        f'<div class="sub">{_e(f["tipo"])} · {_e(cuando)}'
-        f'{(" · " + _e(f["motivo_estado"])) if f["motivo_estado"] else ""}</div>'
-        '<div class="g">' + "".join(f"<div><b>{_e(k)}</b><span>{_e(v)}</span></div>" for k, v in datos) + "</div>"
-        + (f'<div class="sub" style="margin-top:.6rem">{_e(f["observaciones"])}</div>' if f["observaciones"] else "")
-        + "</div>", unsafe_allow_html=True)
-    if f["revisar"]:
-        st.warning(f"Revisar de la planilla: {f['revisar']}.")
-    if len(otras):
-        st.info("Tiene otra(s) crio(s): " + " · ".join(
-            f"{t} {fc:%d/%m/%Y}" if pd.notna(fc) else t for t, fc in zip(otras["tipo"], otras["_fecha_crio"])))
-    tabs = st.tabs(["Cobrar", "Avisar", "Usar / baja", "Editar", "Historia"])
-    with tabs[0]:
-        _cobrar(st, f, ctx)
-    with tabs[1]:
-        _avisar(st, f, ctx)
-    with tabs[2]:
-        _usar(st, f, d, ctx)
-    with tabs[3]:
-        _editar(st, f, ctx)
-    with tabs[4]:
-        _historia(st, f, mv, ctx)
 
 
 def _cobrar(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
@@ -1480,28 +1836,6 @@ def _boton_recibo(st: Any, m: pd.Series, ctx: dict[str, Any], key: str) -> None:
     st.download_button(f"Recibo N° {datos['numero']} (PDF)", data=rc.pdf_recibo(datos, ctx.get("logo")),
                        file_name=f"recibo_{datos['numero']}.pdf", mime="application/pdf", key=key,
                        icon=":material/picture_as_pdf:", on_click="ignore")
-
-
-def _avisar(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
-    k = f"cr_av_{f['id']}"
-    texto = st.text_area("Mensaje", value=mensaje_aviso(f, ctx["tarifa"], ctx["hoy"]), height=130, key=f"{k}_txt")
-    c1, c2 = st.columns(2)
-    wa, ml = link_whatsapp(f["telefono"], texto), link_mail(f["mail"], texto)
-    if wa:
-        c1.link_button("Abrir WhatsApp", wa, icon=":material/chat:", use_container_width=True)
-    else:
-        c1.caption("Sin teléfono válido para WhatsApp.")
-    if ml:
-        c2.link_button("Escribir mail", ml, icon=":material/mail:", use_container_width=True)
-    else:
-        c2.caption("Sin mail.")
-    c3, c4 = st.columns([2, 3])
-    medio = c3.selectbox("Medio", MEDIOS, key=f"{k}_medio")
-    nota = c4.text_input("Nota (opcional)", key=f"{k}_nota", placeholder="Respondió, pasa el viernes…")
-    if st.button("Registrar aviso", key=f"{k}_ok", icon=":material/done:"):
-        nuevo = registrar_aviso(ctx["raw_mov"], [f["id"]], usuario=ctx["usuario"], medio=medio,
-                                detalle=nota or "Aviso de mantenimiento")
-        _guardar(st, ctx, [(TABLA_MOV, nuevo)], "Aviso registrado.")
 
 
 def _usar(st: Any, f: pd.Series, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
@@ -1667,7 +2001,7 @@ def _nueva(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
             if err:
                 st.error(err)
             else:
-                st.session_state["cr_ir_a"] = id_
+                st.session_state["cr_ir"] = ("Pacientes", id_)
                 _guardar(st, ctx, [(TABLA, x)], f"Crio de {pac.upper()} cargada.")
 
 

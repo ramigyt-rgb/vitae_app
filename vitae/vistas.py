@@ -430,7 +430,7 @@ def _auth_is_admin(user: dict[str, Any] | None = None) -> bool:
 _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formularios": "Gine Vitae",
                         "caja_administracion_historial": "Caja Administración",
                         "inversiones_movimientos": "Inversiones", "crio_movimientos": "Criopreservación",
-                        "crio_tarifas": "Criopreservación"}
+                        "crio_tarifas": "Criopreservación", "crio_mensajes": "Criopreservación"}
 
 
 def _auth_funciones(modulo: str, user: dict[str, Any] | None = None) -> set[str]:
