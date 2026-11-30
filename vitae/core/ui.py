@@ -28,7 +28,8 @@ def encabezado_modulo(module_name: str, cfg: dict[str, Any] | None = None, descr
     empresa = str(cfg.get("empresa", "") or "").strip().upper()
     partes = [p for p in (grupo_de(module_name), EMPRESAS.get(empresa, empresa) if empresa else None) if p]
     kicker = " · ".join(partes)
-    texto = descripcion if descripcion is not None else str(cfg.get("descripcion", "") or "")
+    # La «descripcion» de MODULES es para la IA (cómo leer la planilla): nunca se muestra en pantalla.
+    texto = descripcion or ""
     st.markdown(
         f"""
         <div class="vitae-page-head">
