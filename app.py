@@ -2,10 +2,36 @@
 # Ejecutar:
 #   streamlit run app.py
 
+import os
 import re
+import sys
+import time
 import unicodedata
 
-from vitae.core import fecha as _fecha
+
+def _descartar_version_vieja() -> None:
+    """Al publicar una versión nueva, Streamlit puede seguir con módulos viejos de «vitae» en memoria y app.py
+    (nuevo) no encuentra lo que se agregó (ImportError, app caída hasta reiniciarla). Si algún archivo de vitae
+    cambió después de cargarse, se descarga todo vitae y se vuelve a cargar entero."""
+    cargado = getattr(sys, "_vitae_cargado_el", None)
+    mods = [m for m in list(sys.modules) if m == "vitae" or m.startswith("vitae.")]
+    if cargado is not None and mods:
+        try:
+            nuevo = max(os.path.getmtime(f) for f in (getattr(sys.modules[m], "__file__", None) for m in mods)
+                        if f and os.path.exists(f))
+        except ValueError:
+            nuevo = 0
+        if nuevo > cargado:
+            for m in mods:
+                sys.modules.pop(m, None)
+            cargado = None
+    if cargado is None:
+        sys._vitae_cargado_el = time.time()  # type: ignore[attr-defined]
+
+
+_descartar_version_vieja()
+
+from vitae.core import fecha as _fecha  # noqa: E402
 
 _fecha.instalar()  # toda la app en hora argentina (el servidor corre en UTC)
 
