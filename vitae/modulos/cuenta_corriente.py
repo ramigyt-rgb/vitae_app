@@ -54,7 +54,7 @@ COLUMNAS = ["id", "fecha", "proveedor", "comprobante", "moneda", "monto", "pagad
 _ANTERIORES = {"persona_entidad", "entidad", "acreedor", "cliente", "concepto", "factura", "numero_factura",
                "nro_factura", "documento", "importe", "importe_ars", "importe_usd", "pagado_ars", "pagado_usd",
                "saldo_ars", "saldo_usd", "estado", "observaciones", "id_registro", "fecha_factura"}
-PANTALLAS = ["Planilla", "Cargar", "Pagar", "Editar", "Importar"]
+PANTALLAS = ["Planilla", "Cargar", "Pagar", "Pagos", "Editar", "Importar"]
 
 _MESES_CORTOS = {"ene": 1, "feb": 2, "mar": 3, "abr": 4, "may": 5, "jun": 6, "jul": 7, "ago": 8, "sep": 9,
                  "set": 9, "oct": 10, "nov": 11, "dic": 12}
@@ -1023,7 +1023,12 @@ def render_cuenta_corriente(
     guardar: Callable[[pd.DataFrame], Any],
     selector: Callable[..., str] | None = None,
     mostrar_error: Callable[[str, Exception], None] | None = None,
+    leer: Callable[[str], pd.DataFrame] | None = None,
+    guardar_tabla: Callable[[str, pd.DataFrame], Any] | None = None,
+    usuario: str = "",
 ) -> None:
+    from vitae.modulos import cuenta_corriente_pagos as ccp
+
     hoy = pd.Timestamp.today().normalize()
     d = normalizar(df_original)
     k = f"cc2_{tabla}_"
@@ -1042,6 +1047,37 @@ def render_cuenta_corriente(
         st.session_state[rev_key] = rev + 1
         st.toast(aviso, icon=":material/check_circle:")
         st.rerun()
+
+    vinculado = leer is not None and guardar_tabla is not None
+    t_pagos = ccp.tabla_pagos(tabla)
+    formas = ccp.formas(tabla) if vinculado else [ccp.OTRO]
+
+    def _leer(t: str) -> pd.DataFrame | None:
+        try:
+            return leer(t) if leer else None
+        except Exception:
+            return None
+
+    def _cajas() -> dict[str, pd.DataFrame | None]:
+        return {t_: _leer(t_) for t_ in ccp.tablas_destino(tabla)} if vinculado else {}
+
+    def _guardar_vinculado(nuevo: pd.DataFrame, pagos_df: pd.DataFrame, cajas_n: dict[str, pd.DataFrame],
+                           aviso: str) -> None:
+        from vitae.core import permisos
+
+        try:
+            for t_, df_ in cajas_n.items():  # el movimiento en la caja o el banco lo hace la app
+                with permisos.sistema():
+                    guardar_tabla(t_, df_)
+            guardar_tabla(t_pagos, pagos_df)
+        except Exception as exc:
+            _error("No se pudieron guardar los cambios en Google Sheets.", exc)
+            return
+        _guardar(nuevo, aviso)
+
+    def _a_donde(forma: str) -> str:
+        dest = ccp.destino(tabla, forma)
+        return f" · salió de {dest[2]}" if dest else ""
 
     st.markdown(_CSS + f'<div class="cc-emp">PROVEEDORES DE {html.escape(EMPRESA.get(tabla, ""))}</div>',
                 unsafe_allow_html=True)
@@ -1116,7 +1152,6 @@ def render_cuenta_corriente(
 
     # ---- Cargar ------------------------------------------------------------
     if seccion == "Cargar":
-        st.caption("Factura nueva del mes. Si ya está pagada, marcalo y queda con su fecha de pago.")
         moneda = st.segmented_control("Moneda", MONEDAS, default="ARS", key=f"{k}ca_moneda") or "ARS"
         de_moneda = sorted({p for p, m in zip(d["proveedor"], d["moneda"]) if p and m == moneda}) or proveedores
         with st.form(f"{k}form_ca_{rev}_{moneda}", clear_on_submit=False, border=True):
@@ -1128,9 +1163,17 @@ def render_cuenta_corriente(
             comp = b1.text_input("Comprobante", placeholder="FAC A 0008-18577")
             monto = b2.number_input(f"Monto ({'US$' if moneda == 'USD' else '$'})", min_value=0.0, step=1000.0 if moneda == "ARS" else 10.0,
                                     format="%.2f")
-            c1, c2 = st.columns(2)
+            c1, c2, c3 = st.columns(3)
             ya_pagada = c1.checkbox("Ya está pagada")
             fecha_pago = c2.date_input("Fecha de pago", value=hoy.date(), format="DD/MM/YYYY")
+            forma_ca = c3.selectbox("Forma de pago", formas, key=f"{k}ca_forma_{moneda}")
+            en_pesos_ca, cot_ca = False, 0.0
+            if moneda == "USD":
+                u1, u2 = st.columns(2)
+                en_pesos_ca = u1.radio("Pagada en", ["Dólares", "Pesos"], horizontal=True,
+                                       key=f"{k}ca_enpesos") == "Pesos"
+                cot_ca = u2.number_input("Cotización del día", min_value=0.0, step=10.0, format="%.2f",
+                                         key=f"{k}ca_cot")
             obs = st.text_input("Observación", placeholder="Opcional")
             tipo = st.radio("Tipo", TIPOS, horizontal=True, help="Casi siempre es una factura a pagar de un proveedor.")
             ok = st.form_submit_button("Guardar factura", type="primary", icon=":material/add:")
@@ -1140,6 +1183,19 @@ def render_cuenta_corriente(
                 st.error("Completá proveedor, comprobante y un monto mayor a cero.")
             elif clave(proveedor, comp, moneda) in set(d["_clave"]):
                 st.warning(f"La factura {comp} de {proveedor} ya está cargada. Si querés cambiarla, usá «Editar».")
+            elif ya_pagada and (err_ca := ccp.validar(moneda, forma_ca, en_pesos_ca, cot_ca)):
+                st.error(err_ca)
+            elif ya_pagada and vinculado:
+                con_fac = agregar(d, [fila(fecha, proveedor, comp, moneda, monto, 0.0, None, obs, tipo)])
+                fid = con_fac.loc[con_fac["_clave"].eq(clave(proveedor, comp, moneda)), "id"].iloc[0]
+                nuevo, pagos_n, cajas_n, n, err = ccp.registrar(
+                    con_fac, _leer(t_pagos), _cajas(), {fid: monto}, tabla=tabla, fecha=fecha_pago, forma=forma_ca,
+                    usuario=usuario, en_pesos=en_pesos_ca, cotizacion=cot_ca)
+                if err or nuevo is None:
+                    st.error(err or "No se pudo registrar el pago.")
+                else:
+                    _guardar_vinculado(nuevo, pagos_n, cajas_n,
+                                       f"Factura {comp} de {proveedor} guardada y pagada{_a_donde(forma_ca)}")
             else:
                 nueva = fila(fecha, proveedor, comp, moneda, monto, monto if ya_pagada else 0.0,
                              fecha_pago if ya_pagada else None, obs, tipo)
@@ -1158,11 +1214,18 @@ def render_cuenta_corriente(
         if pend.empty:
             st.success(f"No hay facturas en {moneda} con saldo. 🎉")
             return
-        prov = st.selectbox("Proveedor", ["Todos", *sorted(set(pend["proveedor"]))], key=f"{k}pa_prov")
+        p1, p2 = st.columns([1.2, 1.8])
+        prov = p1.selectbox("Proveedor", ["Todos", *sorted(set(pend["proveedor"]))], key=f"{k}pa_prov")
         if prov != "Todos":
             pend = pend[pend["proveedor"].eq(prov)]
-        st.caption("Tildá las facturas que se pagaron. Si fue un pago parcial, cambiá «A pagar». "
-                   "Queda registrado el pago con la fecha que elijas.")
+        with p2:
+            forma = st.segmented_control("Forma de pago", formas, default=formas[0], key=f"{k}pa_forma") or formas[0]
+        dest = ccp.destino(tabla, forma)
+        en_pesos = moneda == "USD" and forma in ccp.SOLO_PESOS
+        if dest:
+            mon_d = "ARS" if (moneda == "ARS" or en_pesos) else moneda
+            disp = ccp.disponible(_leer(dest[0]), dest[0], dest[1], mon_d, hoy)
+            st.metric(f"Disponible en {dest[2]}", importe(disp, mon_d))
         t = pend.set_index("id")[["_fecha", "proveedor", "comprobante", "monto", "saldo"]].copy()
         t["_fecha"] = t["_fecha"].dt.date
         t.insert(0, "pagar", False)
@@ -1179,17 +1242,100 @@ def render_cuenta_corriente(
                     "saldo": st.column_config.NumberColumn("Saldo", format="localized"),
                     "a_pagar": st.column_config.NumberColumn("A pagar", format="localized", min_value=0.0),
                 })
-            fecha_pago = st.date_input("Fecha de pago", value=hoy.date(), format="DD/MM/YYYY")
+            f1, f2, f3 = st.columns(3)
+            fecha_pago = f1.date_input("Fecha de pago", value=hoy.date(), format="DD/MM/YYYY")
+            cot = 0.0
+            if moneda == "USD" and dest:
+                if not en_pesos:
+                    en_pesos = f2.radio("Pagado en", ["Dólares", "Pesos"], horizontal=True,
+                                        key=f"{k}pa_enpesos") == "Pesos"
+                cot = f3.number_input("Cotización del día", min_value=0.0, step=10.0, format="%.2f", key=f"{k}pa_cot")
             ok = st.form_submit_button("Registrar pagos", type="primary", icon=":material/payments:")
         if ok:
             sel = editada[editada["pagar"].fillna(False).astype(bool)]
             pagos = {str(i): min(float(numero(v) or 0), float(t.at[i, "saldo"])) for i, v in sel["a_pagar"].items()}
-            nuevo, n = registrar_pagos(d, pagos, fecha_pago)
-            if n == 0:
+            pagos = {i: v for i, v in pagos.items() if v > 0}
+            if not pagos:
                 st.info("Tildá al menos una factura (con importe a pagar mayor a cero).")
+            elif vinculado:
+                nuevo, pagos_n, cajas_n, n, err = ccp.registrar(
+                    d, _leer(t_pagos), _cajas(), pagos, tabla=tabla, fecha=fecha_pago, forma=forma, usuario=usuario,
+                    en_pesos=en_pesos, cotizacion=cot)
+                if err or nuevo is None:
+                    st.error(err or "No se pudo registrar el pago.")
+                else:
+                    _guardar_vinculado(nuevo, pagos_n, cajas_n, f"{n} pago(s) registrados · "
+                                       f"{importe(sum(pagos.values()), moneda)}{_a_donde(forma)}")
             else:
-                total = sum(pagos.values())
-                _guardar(nuevo, f"{n} pago(s) registrados · {importe(total, moneda)}")
+                nuevo, n = registrar_pagos(d, pagos, fecha_pago)
+                _guardar(nuevo, f"{n} pago(s) registrados · {importe(sum(pagos.values()), moneda)}")
+        return
+
+    # ---- Pagos -------------------------------------------------------------
+    if seccion == "Pagos":
+        pg = ccp.normalizar(_leer(t_pagos))
+        if pg.empty:
+            st.info("Todavía no hay pagos registrados.")
+            return
+        cajas_act = _cajas()
+        faltan = set(ccp.pendientes_en_caja(pg, cajas_act))
+        if faltan:
+            st.warning(f"{len(faltan)} pago(s) no están en su caja o banco (la fila se borró a mano). "
+                       "Anulalos y volvé a registrarlos.", icon=":material/warning:")
+        g1, g2, g3 = st.columns(3)
+        prov_p = g1.selectbox("Proveedor", ["Todos", *sorted(set(pg["proveedor"]) - {""})], key=f"{k}pg_prov")
+        forma_p = g2.selectbox("Forma de pago", ["Todas", *ccp.formas(tabla)], key=f"{k}pg_forma")
+        ver_anul = g3.toggle("Ver anulados", value=False, key=f"{k}pg_anul")
+        v = pg.copy()
+        if prov_p != "Todos":
+            v = v[v["proveedor"].eq(prov_p)]
+        if forma_p != "Todas":
+            v = v[v["forma"].eq(forma_p)]
+        if not ver_anul:
+            v = v[v["estado"].ne(ccp.ANULADO)]
+        v = v.sort_values(["fecha", "creado_el"], ascending=False)
+
+        def _salida(f: pd.Series) -> str:
+            if not f["destino"]:
+                return "—"
+            return importe(ccp._num(f["importe_salida"]), f["moneda_salida"]) + (
+                f" (cot. {ccp._num(f['cotizacion']):,.2f})".replace(",", "X").replace(".", ",").replace("X", ".")
+                if f["cotizacion"] else "")
+
+        vista = pd.DataFrame({
+            "Fecha": pd.to_datetime(v["fecha"], errors="coerce").dt.strftime("%d/%m/%Y"),
+            "Proveedor": v["proveedor"], "Comprobante": v["comprobante"],
+            "Importe": [importe(ccp._num(a), m) for a, m in zip(v["importe"], v["moneda"])],
+            "Forma": v["forma"],
+            "Salió de": [("⚠️ " if i in faltan else "") + ((ccp.destino(tabla, fo) or ("", "", "—", ""))[2] if t_ else "—")
+                         for i, t_, fo in zip(v["id"], v["destino"], v["forma"])],
+            "Descontado": [_salida(f) for _, f in v.iterrows()],
+            "Estado": v["estado"], "Cargó": v["usuario"],
+        })
+        st.dataframe(vista, hide_index=True, use_container_width=True)
+        activos = pg[pg["estado"].ne(ccp.ANULADO)].sort_values(["fecha", "creado_el"], ascending=False)
+        if len(activos) and vinculado:
+            with st.form(f"{k}form_anular_{rev}", border=True):
+                act_ix = activos.set_index("id")
+                pid = st.selectbox(
+                    "Anular un pago", list(act_ix.index),
+                    format_func=lambda i_: " · ".join([
+                        _fecha_ar(pd.to_datetime(act_ix.at[i_, "fecha"], errors="coerce")), act_ix.at[i_, "proveedor"],
+                        act_ix.at[i_, "comprobante"], importe(ccp._num(act_ix.at[i_, "importe"]), act_ix.at[i_, "moneda"]),
+                        act_ix.at[i_, "forma"]]))
+                motivo = st.text_input("Motivo")
+                ok_an = st.form_submit_button("Anular pago", icon=":material/undo:")
+            if ok_an:
+                if not motivo.strip():
+                    st.error("Escribí el motivo.")
+                else:
+                    nuevo, pagos_n, cajas_n, err = ccp.anular(d, pg, cajas_act, pid, usuario=usuario, motivo=motivo)
+                    if err or nuevo is None:
+                        st.error(err or "No se pudo anular.")
+                    else:
+                        f_ = activos.set_index("id").loc[pid]
+                        _guardar_vinculado(nuevo, pagos_n, cajas_n, f"Pago anulado: {f_['proveedor']} · "
+                                           f"{f_['comprobante']}" + (" · volvió a la caja" if f_["destino"] else ""))
         return
 
     # ---- Editar ------------------------------------------------------------

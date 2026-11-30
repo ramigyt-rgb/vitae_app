@@ -432,7 +432,9 @@ _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formular
                         "caja_quirofano_historial": "Caja Quirófano",
                         "inversiones_movimientos": "Inversiones", "crio_movimientos": "Criopreservación",
                         "crio_tarifas": "Criopreservación", "crio_mensajes": "Criopreservación",
-                        "crio_protocolo": "Criopreservación"}
+                        "crio_protocolo": "Criopreservación",
+                        "cuenta_corriente_vmr_pagos": "Cuenta Corriente VMR",
+                        "cuenta_corriente_vm_pagos": "Cuenta Corriente VM"}
 
 
 def _auth_funciones(modulo: str, user: dict[str, Any] | None = None) -> set[str]:
@@ -21537,6 +21539,9 @@ def render_facturacion_pro(
             guardar=lambda df_nuevo: sync_df_to_sheet(table, df_nuevo),
             selector=_vitae_lazy_selector,
             mostrar_error=lambda msg, exc: _vitae_render_error(msg, exc, context=f"cuenta_corriente:{table}"),
+            leer=get_df,
+            guardar_tabla=lambda t, df_nuevo: sync_df_to_sheet(t, df_nuevo),
+            usuario=str((_auth_current_user() or {}).get("usuario") or ""),
         )
         return
 
