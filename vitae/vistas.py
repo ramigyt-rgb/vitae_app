@@ -941,7 +941,10 @@ def _auth_render_session_bar() -> None:
             st.rerun()
 
 
-def _auth_validate_new_password(password: str) -> str | None:
+def _auth_validate_new_password(password: str, usuario: str = "") -> str | None:
+    # Se permite que la contraseña sea igual al usuario (lo pidió Ramiro), aunque tenga menos de 8 caracteres.
+    if usuario and password.strip().lower() == str(usuario).strip().lower() and password.strip():
+        return None
     if len(password) < 8:
         return "La contraseña debe tener al menos 8 caracteres."
     return None
@@ -1000,7 +1003,7 @@ def _auth_render_user_management() -> None:
             create = st.form_submit_button("Crear usuario", type="primary", use_container_width=True)
         if create:
             uname = username.strip().lower()
-            error = _auth_validate_new_password(pwd)
+            error = _auth_validate_new_password(pwd, uname)
             if not name.strip() or not uname:
                 st.error("Nombre y usuario son obligatorios.")
             elif uname in set(users["usuario"].tolist()):
@@ -1084,7 +1087,7 @@ def _auth_render_user_management() -> None:
                 np2 = st.text_input("Repetir nueva contraseña", type="password", key=f"np2_{selected}")
                 do_reset = st.form_submit_button("Actualizar contraseña", use_container_width=True)
             if do_reset:
-                err = _auth_validate_new_password(np1)
+                err = _auth_validate_new_password(np1, selected)
                 if np1 != np2:
                     st.error("Las contraseñas no coinciden.")
                 elif err:
