@@ -42,7 +42,7 @@ TABLA_CONOCIMIENTO = "ia_conocimiento"
 # Pestañas que la IA NUNCA lee (datos de acceso de usuarios).
 # (pacientes: datos sensibles de salud, Ley 25.326 → la IA no los lee).
 _TABLAS_PROHIBIDAS = {"usuarios_vitae", "vitae_accesos", "pacientes", "pacientes_accesos", "mamografia",
-                      "fm_facturas", "fm_pagos", "fm_profesionales", "fm_arca", "fm_adjuntos", "fm_adjuntos_datos",
+                      "fm_facturas", "fm_pagos", "fm_profesionales", "fm_arca", "fm_adjuntos", "fm_adjuntos_datos", "fm_receptores",
                "criopreservacion", "crio_movimientos", "crio_tarifas", "crio_mensajes", "crio_protocolo"}  # fm_*: Facturación Médicos (del profesional)  # mamografia: nombres de pacientes
 # Pestañas adicionales útiles fuera de MODULES.
 _TABLAS_EXTRA = {"Farmacia · movimientos": "farmacia_movimientos", "Gine Vitae · formularios web": "gine_vitae_formularios"}

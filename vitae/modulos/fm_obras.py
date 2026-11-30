@@ -114,7 +114,8 @@ def faltan_de_arca(almacen: Any, fac: pd.DataFrame, canal: str) -> pd.DataFrame:
     if a.empty:
         return a
     falta = pro.emitidas_sin_cargar(a, fac)
-    return falta[falta["contraparte"].map(pro.canal_de) == canal]
+    mapa = pro.mapa_receptores(almacen.leer(fm.TABLA_RECEPTORES))
+    return falta[[pro.canal_de(c, d, mapa) == canal for c, d in zip(falta["contraparte"], falta["doc_numero"])]]
 
 
 def traer_de_arca(almacen: Any, prof: pd.DataFrame, canal: str, hoy: date) -> tuple[pd.DataFrame, int]:
@@ -123,7 +124,8 @@ def traer_de_arca(almacen: Any, prof: pd.DataFrame, canal: str, hoy: date) -> tu
     raw = almacen.leer(fm.TABLA_FACTURAS)
     fac = fm.preparar_facturas(raw, prof, hoy)
     falta = faltan_de_arca(almacen, fac, canal)
-    return pro.pasar_emitidas(raw, pro.preparar_arca(almacen.leer(fm.TABLA_ARCA)), prof, ids=list(falta["id"]))
+    return pro.pasar_emitidas(raw, pro.preparar_arca(almacen.leer(fm.TABLA_ARCA)), prof, ids=list(falta["id"]),
+                              mapa=pro.mapa_receptores(almacen.leer(fm.TABLA_RECEPTORES)))
 
 
 def marcar(raw: pd.DataFrame | None, cambios: pd.DataFrame, hoy: date) -> tuple[pd.DataFrame, int]:
