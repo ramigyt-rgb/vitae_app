@@ -101,6 +101,18 @@ MODULES: Dict[str, Dict[str, Any]] = {
     
     ],
   },
+    "Foja Quirúrgica": {
+        "table": "foja_quirurgica",
+        "empresa": "VM",
+        "tipo": "foja",
+        "descripcion": "Foja quirúrgica digital (historia clínica de la cirugía). Datos de salud: no los usa la IA.",
+        "fields": [
+            ("numero", "text", True),
+            ("fecha", "date", True),
+            ("paciente", "text", True),
+            ("procedimiento", "text", False),
+        ],
+    },
     "Prácticas VMR": {
         "table": "facturacion_vmr",
         "empresa": "VMR",
