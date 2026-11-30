@@ -506,18 +506,19 @@ def _render_analisis(st: Any, fac: pd.DataFrame, nombres: list[str], hoy: date) 
     if os_ != "Todas":
         c = c[c["_grupo"] == os_]
     k = indicadores(c, hoy)
-    items = [("Últimos 12 meses", fm.pesos(k["u12"]), _pct_txt(k["var12"])),
-             (f"En {hoy.year}", fm.pesos(k["anio"]), _pct_txt(k["var_anio"])),
-             ("Promedio por mes", fm.pesos(k["promedio_mes"]), None),
-             ("Consultas (12 meses)", f"{k['consultas']:,.0f}".replace(",", "."),
-              _pct_txt(_var(k["consultas"], k["consultas_ant"]))),
-             ("$ por consulta", fm.pesos(k["por_consulta"]), None),
-             ("Sin liquidar", fm.pesos(k["pendiente"]), f"{k['pendientes']} presentaciones"),
-             ("Débitos (12 meses)", fm.pesos(k["debitos"]), f"{k['debito_pct']:.1f} % de lo liquidado"),
-             ("3 obras sociales principales", f"{k['top3']:.0f} %", f"de {k['obras']} obras sociales")]
-    for fila in (items[:4], items[4:]):
-        for col, (a, b, d) in zip(st.columns(4), fila):
-            col.metric(a, b, d, delta_color="off" if a in ("Sin liquidar", "Débitos (12 meses)", "3 obras sociales principales") else "normal")
+    def contra(v: float | None, texto: str) -> str:
+        return f"{fm._porcentaje_txt(v, True)} {texto}" if v is not None and v == v else ""
+
+    fm._tarjetas(st, [("Últimos 12 meses", fm.pesos(k["u12"]), contra(k["var12"], "contra los 12 anteriores")),
+                      (f"En {hoy.year}", fm.pesos(k["anio"]), contra(k["var_anio"], f"contra {hoy.year - 1} a esta fecha")),
+                      ("Promedio por mes", fm.pesos(k["promedio_mes"]), "últimos 12 meses"),
+                      ("Consultas", f"{k['consultas']:,.0f}".replace(",", "."),
+                       contra(_var(k["consultas"], k["consultas_ant"]), "contra los 12 anteriores"))])
+    fm._tarjetas(st, [("$ por consulta", fm.pesos(k["por_consulta"]), "promedio de los últimos 12 meses"),
+                      ("Sin liquidar", fm.pesos(k["pendiente"]), f"{k['pendientes']} presentaciones", "#C7798F"),
+                      ("Débitos", fm.pesos(k["debitos"]), f"{fm._porcentaje_txt(k['debito_pct'])} de lo liquidado (12 meses)", "#C7798F"),
+                      ("3 obras sociales principales", fm._porcentaje_txt(k["top3"]).replace(",0 %", " %"),
+                       f"del total, entre {k['obras']} obras sociales")])
     m = por_mes(c)
     try:
         import plotly.graph_objects as go
@@ -529,7 +530,8 @@ def _render_analisis(st: Any, fac: pd.DataFrame, nombres: list[str], hoy: date) 
                         mode="lines", line=dict(color="#4A3F45", width=2))
         fig.add_scatter(x=[nombre_mes_es(x) for x in mm["Mes"]], y=mm["Año anterior"], name="Año anterior",
                         mode="lines", line=dict(color="#B9A9B1", dash="dot"))
-        fig.update_layout(height=330, margin=dict(l=10, r=10, t=10, b=10), legend=dict(orientation="h", y=1.12))
+        fig.update_layout(height=330, margin=dict(l=10, r=10, t=10, b=10), legend=dict(orientation="h", y=1.12),
+                          separators=",.", plot_bgcolor="rgba(0,0,0,0)", yaxis=dict(gridcolor="#EFE8EB", tickprefix="$ "))
         st.plotly_chart(fig, use_container_width=True)
     except Exception:
         pass
@@ -539,14 +541,13 @@ def _render_analisis(st: Any, fac: pd.DataFrame, nombres: list[str], hoy: date) 
         o = por_obra_social(c, hoy)
         fm._tabla_pesos(st, o, ["Últimos 12 meses", "12 meses anteriores", "Total histórico", "$ por consulta",
                                 "Débitos", "Pendiente"],
-                        column_config={"% del total": st.column_config.ProgressColumn("% del total", format="%.1f %%",
+                        column_config={"% del total": st.column_config.ProgressColumn("% del total", format="%.0f %%",
                                                                                      min_value=0, max_value=100),
-                                       "Var. %": st.column_config.NumberColumn("Var. %", format="%+.1f %%"),
-                                       "Consultas": st.column_config.NumberColumn("Consultas", format="%d")})
+                                       "Consultas": st.column_config.NumberColumn("Consultas", format="%d")},
+                        variaciones=["Var. %"])
     with t2:
         v = valor_consulta(c, hoy)
-        fm._tabla_pesos(st, v, ["Hace un año", "Ahora"],
-                        column_config={"Aumento %": st.column_config.NumberColumn("Aumento %", format="%+.1f %%")})
+        fm._tabla_pesos(st, v, ["Hace un año", "Ahora"], variaciones=["Aumento %"])
         principales = list(por_obra_social(c, hoy)["Obra social"].head(5))
         e = evolucion_valor(c, principales)
         if len(e):
@@ -555,18 +556,16 @@ def _render_analisis(st: Any, fac: pd.DataFrame, nombres: list[str], hoy: date) 
 
                 fig = go.Figure([go.Scatter(x=list(e.index), y=e[g], name=g, mode="lines+markers") for g in e.columns])
                 fig.update_layout(height=300, margin=dict(l=10, r=10, t=10, b=10), legend=dict(orientation="h", y=1.15),
-                                  yaxis_title="$ por consulta")
+                                  yaxis_title="$ por consulta", separators=",.", plot_bgcolor="rgba(0,0,0,0)",
+                                  yaxis=dict(gridcolor="#EFE8EB", tickprefix="$ "))
                 st.plotly_chart(fig, use_container_width=True)
             except Exception:
                 pass
     with t3:
         a = por_anio(c)
-        fm._tabla_pesos(st, a, ["Facturado", "Liquidado", "Promedio por mes"],
-                        column_config={"Var. %": st.column_config.NumberColumn("Var. %", format="%+.1f %%")})
+        fm._tabla_pesos(st, a, ["Facturado", "Liquidado", "Promedio por mes"], variaciones=["Var. %"])
         mv = m.iloc[::-1].assign(Mes=lambda d: d["Mes"].map(nombre_mes_es))
-        fm._tabla_pesos(st, mv, ["Facturado", "Promedio 3 meses", "Año anterior"],
-                        column_config={"Var. vs año anterior %": st.column_config.NumberColumn(
-                            "Var. vs año anterior %", format="%+.1f %%")})
+        fm._tabla_pesos(st, mv, ["Facturado", "Promedio 3 meses", "Año anterior"], variaciones=["Var. vs año anterior %"])
     with t4:
         p = pendientes(c, hoy)
         st.markdown(f"##### Sin liquidar ({len(p)})")
@@ -575,10 +574,11 @@ def _render_analisis(st: Any, fac: pd.DataFrame, nombres: list[str], hoy: date) 
         d = diferencias(c)
         st.markdown(f"##### Liquidado distinto de lo presentado ({len(d)})")
         if len(d):
-            fm._tabla_pesos(st, d, ["Importe", "Liquidado", "Diferencia"])
+            fm._tabla_pesos(st, d, ["Importe", "Liquidado", "Diferencia"], porcentajes=["%"])
     with t5:
         at = atrasadas(c)
-        st.metric("Atraso promedio entre la prestación y la presentación (12 meses)", f"{k['atraso']:.1f} meses")
+        fm._tarjetas(st, [("Atraso promedio en presentar", f"{k['atraso']:.1f} meses".replace(".", ","),
+                           "entre el mes de la prestación y la presentación (12 meses)")])
         if len(at):
             fm._tabla_pesos(st, at, ["Importe"])
         else:

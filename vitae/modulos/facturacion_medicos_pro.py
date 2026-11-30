@@ -404,7 +404,7 @@ def kpis(st: Any, fac: pd.DataFrame, pag: pd.DataFrame, hoy: date) -> None:
     saldo = float(fac["_honorarios"].sum()) - float(pag["_importe"].sum())
     items = [(f"Facturado {hoy.year}", fm.pesos(anio["_facturado"].sum()), f"{len(anio[~anio['_anulada']])} registros"),
              (f"Facturado {nombre_mes_es(hoy.strftime('%Y-%m'))}", fm.pesos(mes["_facturado"].sum()), ""),
-             ("Pendiente de cobro", fm.pesos(pend["_facturado"].sum()), f"{len(pend)} facturas / renglones"),
+             ("Pendiente de cobro", fm.pesos(pend["_facturado"].sum()), f"{len(pend)} sin cobrar"),
              ("Saldo de honorarios", fm.pesos(saldo), "a cobrar a los profesionales")]
     try:
         from vitae.core.ui import tarjetas_kpi
@@ -415,34 +415,104 @@ def kpis(st: Any, fac: pd.DataFrame, pag: pd.DataFrame, hoy: date) -> None:
             col.metric(a, b, c_)
 
 
+_CSS_FICHA = """<style>
+.fm-ficha{background:#fff;border:1px solid var(--vitae-line,#E8E1E4);border-radius:14px;padding:18px 20px;margin:6px 0 14px}
+.fm-ficha-top{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px 16px;margin-bottom:12px}
+.fm-ficha-nombre{font-size:1.15rem;font-weight:700;color:var(--vitae-navy,#2B2026)}
+.fm-ficha-sub{font-size:.82rem;color:var(--vitae-muted,#7A6D73)}
+.fm-nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:14px}
+.fm-num{background:#FBF8F9;border-radius:10px;padding:10px 12px}
+.fm-num span{display:block;font-size:.76rem;color:var(--vitae-muted,#7A6D73);margin-bottom:2px}
+.fm-num b{font-size:1.12rem;font-weight:650;color:var(--vitae-navy,#2B2026);white-space:nowrap;font-variant-numeric:tabular-nums}
+.fm-num.saldo{background:#F6E9EF}.fm-num.saldo b{color:#8C2853}
+.fm-canal{display:grid;grid-template-columns:150px 1fr 150px 52px;align-items:center;gap:10px;font-size:.86rem;padding:3px 0}
+.fm-canal .barra{height:8px;border-radius:6px;background:#F1E8EC;overflow:hidden}
+.fm-canal .barra i{display:block;height:100%;background:#8C2853;border-radius:6px}
+.fm-canal .monto{text-align:right;font-variant-numeric:tabular-nums;color:var(--vitae-navy,#2B2026)}
+.fm-canal .pct{text-align:right;color:var(--vitae-muted,#7A6D73);font-size:.8rem}
+@media (max-width:640px){.fm-canal{grid-template-columns:90px 1fr 110px}.fm-canal .pct{display:none}}
+</style>"""
+_COLORES = ["#8C2853", "#6E9C3A", "#C7798F", "#4A3F45", "#B9A9B1"]
+
+
+def _e(t: Any) -> str:
+    import html
+
+    return html.escape(str(t))
+
+
+def ficha_html(fila: pd.Series, *, sub: str) -> str:
+    """Tarjeta de un profesional: facturado, honorarios, pagado, saldo y lo facturado por canal (sólo lo que tiene)."""
+    nums = [("Facturado", fila["Facturado"], ""), ("Honorarios del facturador", fila["Honorarios facturador"], ""),
+            ("Pagado", fila["Pagado"], ""), ("Saldo a cobrar", fila["Saldo"], " saldo")]
+    total = float(fila["Facturado"]) or 0.0
+    canales = [(c, float(fila.get(c, 0.0) or 0.0)) for c in fm.CANALES + ["Otros"] if c in fila.index]
+    canales = [(c, v) for c, v in canales if v]
+    if len(canales) < 2:
+        canales = []  # un solo canal: la barra no dice nada
+    filas_canal = "".join(
+        f'<div class="fm-canal"><span>{_e(c)}</span><div class="barra"><i style="width:{max(0.0, min(100.0, v / total * 100)) if total else 0:.1f}%"></i></div>'
+        f'<span class="monto">{_e(fm.pesos(v))}</span><span class="pct">{_e(fm._porcentaje_txt(v / total * 100) if total else "")}</span></div>'
+        for c, v in sorted(canales, key=lambda x: -x[1]))
+    return (f'<div class="fm-ficha"><div class="fm-ficha-top"><div class="fm-ficha-nombre">{_e(fila["Profesional"])}</div>'
+            f'<div class="fm-ficha-sub">{_e(sub)}</div></div><div class="fm-nums">'
+            + "".join(f'<div class="fm-num{cl}"><span>{_e(t)}</span><b>{_e(fm.pesos(v))}</b></div>' for t, v, cl in nums)
+            + f"</div>{filas_canal}</div>")
+
+
 def render_resumen(st: Any, almacen: Any, fac: pd.DataFrame, pag: pd.DataFrame, prof: pd.DataFrame,
                    nombres: list[str], hoy: date) -> None:
     a = preparar_arca(almacen.leer(fm.TABLA_ARCA))
-    for n in nombres:
+    anio, mes = fm._filtro_periodo(st, fac, pag, "fm_res")
+    f, p = fm.filtrar(fac, anio=anio, mes=mes), fm.filtrar(pag, anio=anio, mes=mes)
+    r = fm.resumen(f, p, nombres)
+    r = r[(r["Facturado"] != 0) | (r["Pagado"] != 0) | (r["Honorarios facturador"] != 0)] if len(r) else r
+    if r.empty:
+        st.info("No hay facturas ni pagos en ese período.")
+        return
+    if len(r) > 1:
+        fm._tarjetas(st, [("Facturado", fm.pesos(r["Facturado"].sum()), f"{int(r['Facturas'].sum())} registros"),
+                          ("Honorarios del facturador", fm.pesos(r["Honorarios facturador"].sum()), ""),
+                          ("Pagado", fm.pesos(r["Pagado"].sum()), ""),
+                          ("Saldo a cobrar", fm.pesos(r["Saldo"].sum()), "")])
+    st.markdown(_CSS_FICHA, unsafe_allow_html=True)
+    for _, fila in r.iterrows():
+        n = fila["Profesional"]
         u = ultimos_12(fac, a, n, hoy)
         desde = fm.desde_de(prof, n)
-        st.caption(f"**{n}** · últimos 12 meses: facturado {fm.pesos(u['facturado'])}"
-                   + (f" · emitido en ARCA {fm.pesos(u['emitido'])}" if u["emitido"] else "")
-                   + (f" · el % corre desde las facturas del {desde:%d/%m/%Y}" if pd.notna(desde) else ""))
-    fm._render_resumen(st, fac, pag, nombres)
-    t = totales_anuales(fac, a, nombres)
-    if len(t):
-        st.markdown("##### Por año")
-        fm._tabla_pesos(st, t, [c for c in t.columns if c not in ("Profesional", "Año")])
+        partes = [f"{int(fila['Facturas'])} registros", f"últimos 12 meses {fm.pesos(u['facturado'])}"]
+        if fila["Pendiente de cobro"]:
+            partes.append(f"sin cobrar {fm.pesos(fila['Pendiente de cobro'])}")
+        if pd.notna(desde):
+            partes.append(f"% desde {desde:%d/%m/%Y}")
+        st.markdown(ficha_html(fila, sub=" · ".join(partes)), unsafe_allow_html=True)
+    con_datos = list(r["Profesional"])
     try:
         import plotly.graph_objects as go
 
-        g = fac[~fac["_anulada"] & (fac["_periodo"] != "")]
+        g = fac[~fac["_anulada"] & (fac["_periodo"] != "") & fac["profesional"].isin(con_datos)]
         if len(g):
             meses = sorted(g["_periodo"].unique())[-12:]
-            fig = go.Figure([go.Bar(name=n, x=[nombre_mes_es(m_) for m_ in meses],
+            fig = go.Figure([go.Bar(name=n, x=[nombre_mes_es(m_) for m_ in meses], marker_color=_COLORES[i % len(_COLORES)],
                                     y=[float(g[(g["profesional"] == n) & (g["_periodo"] == m_)]["_facturado"].sum())
-                                       for m_ in meses]) for n in nombres])
-            fig.update_layout(barmode="group", height=300, margin=dict(l=10, r=10, t=10, b=10),
-                              legend=dict(orientation="h", y=1.12))
+                                       for m_ in meses]) for i, n in enumerate(con_datos)])
+            fig.update_layout(barmode="group", height=300, margin=dict(l=10, r=10, t=30, b=10),
+                              title=dict(text="Facturado por mes", font=dict(size=14)), showlegend=len(con_datos) > 1,
+                              legend=dict(orientation="h", y=1.15), separators=",.", plot_bgcolor="rgba(0,0,0,0)",
+                              yaxis=dict(gridcolor="#EFE8EB", tickprefix="$ "))
             st.plotly_chart(fig, use_container_width=True)
     except Exception:
         pass
+    t = totales_anuales(fac, a, con_datos)
+    if len(t):
+        if "CMS" in t.columns and (t["CMS"] - t["Facturado (incluye CMS)"]).abs().max() < 0.01:
+            t = t.drop(columns=["CMS"]).rename(columns={"Facturado (incluye CMS)": "Facturado"})
+        plata = [c for c in t.columns if c not in ("Profesional", "Año") and float(t[c].abs().sum())]
+        t = t[["Profesional", "Año"] + plata]
+        if len(con_datos) == 1:
+            t = t.drop(columns=["Profesional"])
+        st.markdown("##### Por año")
+        fm._tabla_pesos(st, t, plata)
 
 
 def _panel_archivos(st: Any, almacen: Any, *, ref_tipo: str, ref_id: str, profesional: str, tipos: list[str],
