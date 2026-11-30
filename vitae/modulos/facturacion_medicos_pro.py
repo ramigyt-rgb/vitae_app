@@ -534,7 +534,7 @@ def ficha_html(fila: pd.Series, *, sub: str, vmr: dict[str, float] | None = None
         f'<span class="monto">{_e(fm.pesos(v))}</span><span class="pct">{_e(fm._porcentaje_txt(v / total * 100) if total else "")}</span></div>'
         for c, v in sorted(canales, key=lambda x: -x[1]))
     return (f'<div class="fm-ficha"><div class="fm-ficha-top"><div class="fm-ficha-nombre">{_e(fila["Profesional"])}</div>'
-            f'<div class="fm-ficha-sub">{_e(sub)}</div></div><div class="fm-nums">'
+            + (f'<div class="fm-ficha-sub">{_e(sub)}</div>' if sub else "") + '</div><div class="fm-nums">'
             + "".join(f'<div class="fm-num{cl}"><span>{_e(t)}</span><b>{_e(fm.pesos(v))}</b></div>' for t, v, cl in nums)
             + f"</div>{filas_canal}{_bloque_vmr(vmr)}</div>")
 
@@ -583,15 +583,7 @@ def render_resumen(st: Any, almacen: Any, fac: pd.DataFrame, pag: pd.DataFrame, 
                           ("Saldo a cobrar", fm.pesos(r["Saldo"].sum()), "")])
     st.markdown(_CSS_FICHA, unsafe_allow_html=True)
     for _, fila in r.iterrows():
-        n = fila["Profesional"]
-        u = ultimos_12(fac, a, n, hoy)
-        desde = fm.desde_de(prof, n)
-        partes = [f"{int(fila['Facturas'])} registros", f"últimos 12 meses {fm.pesos(u['facturado'])}"]
-        if fila["Pendiente de cobro"]:
-            partes.append(f"sin cobrar {fm.pesos(fila['Pendiente de cobro'])}")
-        if pd.notna(desde):
-            partes.append(f"% desde {desde:%d/%m/%Y}")
-        st.markdown(ficha_html(fila, sub=" · ".join(partes), vmr=vmr if len(r) == 1 else None), unsafe_allow_html=True)
+        st.markdown(ficha_html(fila, sub="", vmr=vmr if len(r) == 1 else None), unsafe_allow_html=True)
     con_datos = list(r["Profesional"])
     try:
         import plotly.graph_objects as go
