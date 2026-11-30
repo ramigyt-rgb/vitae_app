@@ -1,7 +1,7 @@
 """Caja Administración (VMR, sólo efectivo): lo que cobran las administrativas en recepción.
 
-- Ingresos (con recibo de pago en PDF, numeración propia correlativa 0001, 0002…), egresos y rendiciones
-  de dinero a Ramiro. Pesos y dólares por separado; los dólares llevan la cotización del día (a mano).
+- Ingresos (con recibo de pago en PDF, numeración propia correlativa 0001, 0002…) y rendiciones de dinero
+  a Ramiro, que son la única salida (en «Cargar» sólo hay ingresos; el tipo Egreso queda sólo para datos viejos). Pesos y dólares por separado; los dólares llevan la cotización del día (a mano).
 - **Rendición**: queda «pendiente de confirmar» hasta que rchar toca «Recibido»; recién ahí entra como
   ingreso en Caja VMR → Efectivo (con la referencia de la rendición). Confirmada, sólo rchar la cambia.
 - Cada movimiento guarda quién lo cargó y cuándo, y la última modificación; todo cambio queda en el
@@ -830,17 +830,15 @@ def _dialogo_editar(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
 
 
 def _render_cargar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
-    tipo = st.segmented_control("Tipo", [INGRESO, EGRESO], default=INGRESO, key="ca_n_tipo") or INGRESO
+    tipo = INGRESO  # en Cargar sólo hay ingresos: lo que sale de la caja es la rendición a Ramiro
     with st.form("ca_nuevo", clear_on_submit=True):
         c1, c2, c3 = st.columns([1, 1, 1])
         fe = c1.date_input("Fecha", value=ctx["hoy"], format="DD/MM/YYYY", key="ca_n_fecha")
         mon = c2.selectbox("Moneda", MONEDAS, key="ca_n_moneda", format_func=lambda m: "Pesos" if m == "ARS" else "Dólares")
         imp = c3.number_input("Importe", min_value=0.0, step=1000.0, format="%.2f", key="ca_n_importe")
-        pac = dni = ""
-        if tipo == INGRESO:
-            c4, c5 = st.columns([1.6, 1])
-            pac = c4.text_input("Paciente", key="ca_n_pac", placeholder="APELLIDO NOMBRE")
-            dni = c5.text_input("DNI (opcional)", key="ca_n_dni")
+        c4, c5 = st.columns([1.6, 1])
+        pac = c4.text_input("Paciente", key="ca_n_pac", placeholder="APELLIDO NOMBRE")
+        dni = c5.text_input("DNI (opcional)", key="ca_n_dni")
         c6, c7 = st.columns([1.6, 1])
         con = c6.text_input("Concepto", key="ca_n_con", placeholder="Práctica o motivo")
         cot = c7.number_input("Cotización del día (si es en dólares)", min_value=0.0, step=10.0, format="%.2f",
@@ -856,8 +854,7 @@ def _render_cargar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
             return
         n = x.loc[x["id"] == id_, "numero_recibo"].iloc[0]
         _guardar_todo(st, ctx, [(TABLA, x), (TABLA_HISTORIAL, h)],
-                      f"Guardado. Recibo N° {nro(n)}: lo bajás con el botón de recibo en «Caja»." if tipo == INGRESO
-                      else "Egreso guardado.")
+                      f"Guardado. Recibo N° {nro(n)}: lo bajás con el botón de recibo en «Caja».")
 
 
 def _render_rendir(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
