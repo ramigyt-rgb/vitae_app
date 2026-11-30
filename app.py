@@ -61,6 +61,7 @@ from vitae.vistas import (
     render_facturacion_medicos_pagina,
     require_vitae_login,
     corte_automatico_deuda_total,
+    plegar_menu_al_iniciar,
     _auth_can_access,
     _auth_ve_pacientes,
     _auth_ve_facturacion_medicos,
@@ -197,6 +198,7 @@ def main() -> None:
         return
 
     pagina = st.navigation(menu, position="sidebar")
+    plegar_menu_al_iniciar()  # al entrar, las secciones del menú empiezan cerradas
     pagina.run()
 
 

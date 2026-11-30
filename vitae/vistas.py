@@ -4313,6 +4313,38 @@ def _deuda_total_armar(corte: str):
     return _dtf.armar_corte(_dtm.preparar(cortes_df), dfs, corte, hoy=_fx.hoy(), hon_preparar=_hon_preparar)
 
 
+_JS_PLEGAR_MENU = """<script>(function(){
+var d=window.parent.document, n=0;
+function plegar(){
+  var hs=d.querySelectorAll('[data-testid="stSidebarNav"] [data-testid="stNavSectionHeader"]');
+  if(!hs.length){ if(n++<60){ setTimeout(plegar,100); } return; }
+  hs.forEach(function(h){
+    var c=h.parentElement;
+    if(c && c.querySelector('[data-testid="stSidebarNavLink"]')){ h.click(); }
+  });
+}
+plegar();
+})();</script>"""
+
+
+def plegar_menu_al_iniciar() -> None:
+    """Al entrar, todas las secciones del menú de la izquierda empiezan cerradas; después cada uno abre y
+    cierra las que necesita (Streamlit recuerda lo que toca el usuario durante la sesión)."""
+    ingreso = str(st.session_state.get("vitae_auth_at") or "")  # una vez por ingreso (también si sale y vuelve a entrar)
+    if st.session_state.get("_menu_plegado") == ingreso:
+        return
+    st.session_state["_menu_plegado"] = ingreso
+    try:
+        import streamlit.components.v1 as components
+
+        st.markdown("<style>.st-key-menu_js{position:absolute!important;width:0!important;height:0!important;"
+                    "overflow:hidden}</style>", unsafe_allow_html=True)
+        with st.container(key="menu_js"):
+            components.html(_JS_PLEGAR_MENU, height=0)
+    except Exception:  # sin componentes (pruebas): el menú queda como esté
+        pass
+
+
 def corte_automatico_deuda_total() -> None:
     """Corte de Deuda total de fin de mes, solo (una vez por sesión; nunca frena la app)."""
     if st.session_state.get("_dt_auto_revisado"):
