@@ -707,6 +707,91 @@ def ajustar(mov: pd.DataFrame | None, conteo: list[dict[str, Any]], *, motivo: s
     return _agregar(mov, filas), sum(1 for f in filas if f["tipo"] == AJUSTE), ""
 
 
+def corregir_stock(original: pd.DataFrame, editado: pd.DataFrame, cat: pd.DataFrame, *, grupo: str) -> tuple[list[dict[str, Any]], str]:
+    """Control físico editable: compara la tabla del sistema (``original``: _k, med_id, Medicamento, Lote,
+    vencimiento, Sistema) con la editada (Medicamento, Lote, Vence, Contado; filas nuevas sin ``_k``; las
+    borradas no vienen). → (ajustes a guardar, error).
+
+    - Misma clave (medicamento, lote, vencimiento): ajusta la diferencia.
+    - Cambió el medicamento, el lote o el vencimiento: sale todo lo del sistema de la clave vieja y entra lo
+      contado en la nueva (dos ajustes «Corrección»).
+    - Fila borrada: sale todo. Fila nueva: entra lo contado."""
+    c = normalizar_catalogo(cat)
+    por_nombre = {}
+    for i, n in zip(c["id"], c["nombre"]):
+        por_nombre.setdefault(_txt(n), i)
+    nombre_de = dict(zip(c["id"], c["nombre"]))
+    ajustes: list[dict[str, Any]] = []
+
+    def clave(med_id: str, lote: str, venc: str) -> tuple[str, str, str]:
+        return med_id, _txt(lote).upper(), venc
+
+    def leer(r: pd.Series, n: int) -> tuple[tuple[str, str, str] | None, float, str]:
+        nombre = _txt(r.get("Medicamento"))
+        if not nombre:
+            return None, 0.0, f"Fila {n}: falta el medicamento."
+        mid = por_nombre.get(nombre)
+        if mid is None:
+            return None, 0.0, f"Fila {n}: «{nombre}» no está en la lista de medicamentos."
+        vt = _txt(r.get("Vence"))
+        venc = vencimiento(vt) if vt else pd.NaT
+        if vt and pd.isna(venc):
+            return None, 0.0, f"Fila {n}: el vencimiento «{vt}» no se entiende (escribilo como 10/2026)."
+        cont = r.get("Contado")
+        cant = 0.0 if cont is None or (isinstance(cont, float) and cont != cont) else numero(cont)
+        if cant < 0:
+            return None, 0.0, f"Fila {n}: la cantidad no puede ser negativa."
+        return clave(mid, _txt(r.get("Lote")), venc.strftime("%Y-%m-%d") if pd.notna(venc) else ""), cant, ""
+
+    def ajuste(k: tuple[str, str, str], q: float, motivo: str) -> None:
+        if abs(q) >= 0.0001:
+            ajustes.append({"med_id": k[0], "medicamento": nombre_de.get(k[0], k[0]), "grupo": grupo, "lote": k[1],
+                            "vencimiento": k[2], "cantidad": round(q, 4), "motivo": motivo})
+
+    orig = original.set_index("_k")
+    vistos = set()
+    e = editado.reset_index(drop=True)
+    for n, r in e.iterrows():
+        k_orig = r.get("_k")
+        nueva, cant, err = leer(r, n + 1)
+        if err:
+            if (k_orig is None or (isinstance(k_orig, float) and k_orig != k_orig)) and not _txt(r.get("Medicamento")) \
+                    and not numero(r.get("Contado")):
+                continue  # fila nueva vacía
+            return [], err
+        if k_orig is None or (isinstance(k_orig, float) and k_orig != k_orig) or k_orig not in orig.index:
+            ajuste(nueva, cant, "Alta en control físico")
+            continue
+        vistos.add(k_orig)
+        o = orig.loc[k_orig]
+        vieja = (o["med_id"], _txt(o["Lote"]), _txt(o["vencimiento"]))  # tal cual está guardada
+        vv = vencimiento(o["vencimiento"]) if _txt(o["vencimiento"]) else pd.NaT
+        igual = clave(o["med_id"], o["Lote"], vv.strftime("%Y-%m-%d") if pd.notna(vv) else "")
+        sistema = float(numero(o["Sistema"]))
+        if nueva == igual:
+            ajuste(vieja, cant - sistema, "Control físico")
+        else:
+            ajuste(vieja, -sistema, "Corrección de datos (sale)")
+            ajuste(nueva, cant, "Corrección de datos (entra)")
+    for k_orig, o in orig.iterrows():
+        if k_orig not in vistos:
+            ajuste((o["med_id"], _txt(o["Lote"]), _txt(o["vencimiento"])), -float(numero(o["Sistema"])), "Baja en control físico")
+    return ajustes, ""
+
+
+def guardar_correccion(mov: pd.DataFrame | None, ajustes: list[dict[str, Any]], *, grupo: str, motivo: str,
+                       usuario: str, fecha_: Any) -> tuple[pd.DataFrame | None, str]:
+    """Anota el control del grupo y los ajustes (el motivo general va antes del de cada fila)."""
+    if not _txt(motivo):
+        return None, "Escribí el motivo (por ejemplo, control del mes)."
+    filas = [_fila(fecha=_iso(fecha_), tipo=CONTROL, grupo=grupo, cantidad=0.0, motivo=_txt(motivo), usuario=usuario)]
+    for a in ajustes:
+        filas.append(_fila(fecha=_iso(fecha_), tipo=AJUSTE, med_id=a["med_id"], medicamento=a["medicamento"],
+                           grupo=a["grupo"], lote=a["lote"], vencimiento=a["vencimiento"], cantidad=float(a["cantidad"]),
+                           motivo=f"{_txt(motivo)} · {a['motivo']}", usuario=usuario))
+    return _agregar(mov, filas), ""
+
+
 def ultimo_control(d: pd.DataFrame) -> dict[str, pd.Timestamp]:
     x = d[(d["tipo"].isin([CONTROL, STOCK_INICIAL])) & d["_activo"]]
     return {g: x.loc[x["grupo"] == g, "_fecha"].max() for g in GRUPOS}

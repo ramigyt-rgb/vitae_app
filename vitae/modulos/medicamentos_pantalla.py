@@ -429,35 +429,69 @@ def _precios(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame) -
             st.dataframe(h.iloc[::-1], hide_index=True, use_container_width=True)
 
 
+def _minimos_grupo(st: Any, ctx: dict[str, Any], cat: pd.DataFrame, grupo: str, y: pd.DataFrame) -> None:
+    """Mínimo del grupo y observación de cada medicamento (los que tienen stock o mínimo en el grupo)."""
+    c = md.normalizar_catalogo(cat)
+    col = md._COL_MIN[grupo]
+    sel = c[c["id"].isin(set(y["med_id"])) | (c[col].map(md.numero) > 0)].sort_values("nombre")
+    if sel.empty:
+        return
+    with st.expander(f"Mínimos y observaciones de {grupo}", icon=":material/tune:"):
+        v = pd.DataFrame({"id": sel["id"], "Medicamento": sel["nombre"], "Mínimo": sel[col].map(md.numero),
+                          "Observación": sel["observacion"]})
+        e = st.data_editor(v, hide_index=True, use_container_width=True, key=f"{K}_co_min_{grupo}",
+                           column_order=["Medicamento", "Mínimo", "Observación"], disabled=["Medicamento"],
+                           column_config={"Mínimo": st.column_config.NumberColumn("Mínimo", min_value=0, step=1, format="%g")})
+        if st.button("Guardar mínimos", key=f"{K}_co_min_ok"):
+            x = c.copy()
+            pos = {i: k for k, i in enumerate(x["id"])}
+            for _, r in e.iterrows():
+                k = pos.get(r["id"])
+                if k is None:
+                    continue
+                m = r["Mínimo"]
+                x.at[k, col] = "" if m is None or (isinstance(m, float) and m != m) or not md.numero(m) else f"{md.numero(m):g}"
+                x.at[k, "observacion"] = str(r["Observación"] or "").strip()
+            _guardar(st, ctx, {md.TABLA_CATALOGO: x}, f"Mínimos de {grupo} guardados.")
+
+
 def _control(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame, mov: pd.DataFrame) -> None:
     grupo = st.segmented_control("Grupo", md.GRUPOS, default=md.FIV, key=f"{K}_co_grupo",
                                  label_visibility="collapsed") or md.FIV
     lt = md.lotes(d)
-    y = lt[lt["grupo"] == grupo]
-    if y.empty:
-        st.info(f"No hay stock en {grupo}.")
-    else:
-        t = pd.DataFrame({"med_id": y["med_id"], "Medicamento": y["medicamento"], "Lote": y["lote"], "vencimiento": y["vencimiento"],
-                          "Vence": y["venc_ts"].map(md._venc_txt), "Sistema": y["cantidad"], "Contado": y["cantidad"]})
-        ed = st.data_editor(t, hide_index=True, use_container_width=True, key=f"{K}_co_ed_{grupo}",
-                            column_order=["Medicamento", "Lote", "Vence", "Sistema", "Contado"],
-                            disabled=["Medicamento", "Lote", "Vence", "Sistema"],
-                            column_config={"Contado": st.column_config.NumberColumn("Contado", min_value=0, step=1)})
-        dif = ed[ed["Contado"].fillna(0) != ed["Sistema"]]
-        if len(dif):
-            st.warning(f"{len(dif)} lote(s) con diferencia.")
-        c1, c2 = st.columns([2, 1])
-        motivo = c1.text_input("Motivo", value="Control físico", key=f"{K}_co_mot")
-        fe = c2.date_input("Fecha", value=ctx["hoy"], format="DD/MM/YYYY", key=f"{K}_co_fecha")
-        if st.button("Guardar control", type="primary", icon=":material/fact_check:", key=f"{K}_co_ok"):
-            conteo = [{"med_id": r.med_id, "medicamento": r.Medicamento, "grupo": grupo, "lote": r.Lote,
-                       "vencimiento": r.vencimiento, "sistema": r.Sistema, "contado": 0 if pd.isna(r.Contado) else r.Contado}
-                      for r in ed.itertuples()]
-            m2, n, err = md.ajustar(mov, conteo, motivo=motivo, usuario=ctx["usuario"], fecha_=fe, grupo=grupo)
-            if err:
-                st.error(err)
-            else:
-                _guardar(st, ctx, {md.TABLA: m2}, f"Control de {grupo} guardado" + (f": {n} ajuste(s)." if n else ", sin diferencias."))
+    y = lt[lt["grupo"] == grupo].reset_index(drop=True)
+    nombres = sorted({str(n) for n in md.normalizar_catalogo(cat)["nombre"] if str(n).strip()} | set(y["medicamento"]))
+    orig = pd.DataFrame({"_k": [f"L{i}" for i in range(len(y))], "med_id": y["med_id"], "Medicamento": y["medicamento"],
+                         "Lote": y["lote"], "vencimiento": y["vencimiento"], "Vence": y["venc_ts"].map(md._venc_txt),
+                         "Sistema": y["cantidad"], "Contado": y["cantidad"]})
+    cc = st.column_config
+    ed = st.data_editor(orig, hide_index=True, use_container_width=True, num_rows="dynamic", key=f"{K}_co_ed_{grupo}",
+                        column_order=["Medicamento", "Lote", "Vence", "Sistema", "Contado"], disabled=["Sistema"],
+                        column_config={"Medicamento": cc.SelectboxColumn("Medicamento", options=nombres, required=True),
+                                       "Lote": cc.TextColumn("Lote"),
+                                       "Vence": cc.TextColumn("Vence", help="Mes y año, por ejemplo 10/2026"),
+                                       "Sistema": cc.NumberColumn("Sistema", format="%g"),
+                                       "Contado": cc.NumberColumn("Contado", min_value=0, step=1, format="%g")})
+    ajustes, err = md.corregir_stock(orig, ed, cat, grupo=grupo)
+    if err:
+        st.error(err)
+    elif ajustes:
+        st.warning(f"{len(ajustes)} cambio(s) en {grupo}:")
+        st.dataframe(pd.DataFrame({"Medicamento": [a["medicamento"] for a in ajustes], "Lote": [a["lote"] for a in ajustes],
+                                   "Vence": [md._venc_txt(a["vencimiento"]) for a in ajustes],
+                                   "Cantidad": [f"{a['cantidad']:+g}" for a in ajustes],
+                                   "Qué": [a["motivo"] for a in ajustes]}), hide_index=True, use_container_width=True)
+    c1, c2 = st.columns([2, 1])
+    motivo = c1.text_input("Motivo", value="Control físico", key=f"{K}_co_mot")
+    fe = c2.date_input("Fecha", value=ctx["hoy"], format="DD/MM/YYYY", key=f"{K}_co_fecha")
+    if st.button("Guardar control", type="primary", icon=":material/fact_check:", key=f"{K}_co_ok", disabled=bool(err)):
+        m2, err2 = md.guardar_correccion(mov, ajustes, grupo=grupo, motivo=motivo, usuario=ctx["usuario"], fecha_=fe)
+        if err2:
+            st.error(err2)
+        else:
+            _guardar(st, ctx, {md.TABLA: m2}, f"Control de {grupo} guardado"
+                     + (f": {len(ajustes)} cambio(s)." if ajustes else ", sin diferencias."))
+    _minimos_grupo(st, ctx, cat, grupo, y)
     if len(lt):
         with st.expander("Pasar de un grupo a otro"):
             otros = lt[lt["grupo"] == grupo]
