@@ -25,6 +25,7 @@ GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
         ("Caja Administración", ":material/payments:"),
         ("Banco Macro VMR", ":material/account_balance:"),
         ("Caja VM", ":material/point_of_sale:"),
+        ("Caja Quirófano", ":material/payments:"),
         ("Banco Galicia VM", ":material/account_balance:"),
     ]),
     ("Deudas y pagos", [
