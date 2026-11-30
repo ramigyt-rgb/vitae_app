@@ -426,9 +426,17 @@ def _celdas(contenido: bytes, nombre: str = "") -> list[list[Any]]:
         return df.where(pd.notnull(df), None).values.tolist()
     from openpyxl import load_workbook
 
-    wb = load_workbook(io.BytesIO(contenido), data_only=True)
-    ws = next((w for w in wb.worksheets if "deuda" in _norm(w.title)), wb.worksheets[0])
-    return [list(r) for r in ws.iter_rows(values_only=True)]
+    wb = load_workbook(io.BytesIO(contenido), data_only=True, read_only=True)
+    # El libro entero (GestionVitae) tiene muchas hojas: primero la que se llama DEUDA TOTAL; si no, la que tenga
+    # los bloques «DEUDA IMPOSITIVA VITAE … REPRODUCTIVA / MEDICAL».
+    hojas = sorted(wb.worksheets, key=lambda w: 0 if _norm(w.title) == "deuda total" else
+                   1 if "deuda total" in _norm(w.title) else 2)
+    for ws in hojas:
+        filas = [list(r) for r in ws.iter_rows(values_only=True)]
+        if any("deuda" in _norm(c) and ("reproductiva" in _norm(c) or "medical" in _norm(c))
+               for f in filas[:80] for c in f if isinstance(c, str)):
+            return filas
+    return []
 
 
 def leer_planilla(contenido: bytes, nombre: str = "") -> pd.DataFrame:
