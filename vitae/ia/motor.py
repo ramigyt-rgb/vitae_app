@@ -125,8 +125,11 @@ class _Datos:
     def resolver(self, modulo: str) -> str | None:
         objetivo = _norm(modulo)
         nombres = self.modulos()
+        for n in nombres:  # primero el nombre exacto («Facturación VMR» es ARCA, aunque Prácticas use facturacion_vmr)
+            if objetivo == _norm(n):
+                return n
         for n, tabla in nombres.items():
-            if objetivo in (_norm(n), _norm(tabla)):
+            if objetivo == _norm(tabla):
                 return n
         candidatos = [n for n in nombres if objetivo and (objetivo in _norm(n) or _norm(n) in objetivo)]
         return candidatos[0] if len(candidatos) == 1 else None

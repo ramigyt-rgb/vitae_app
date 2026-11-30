@@ -258,7 +258,7 @@ def _ejecutar_agendar_cirugia(accion: dict[str, Any], leer: Callable[[str], pd.D
 # ---------------------------------------------------------------------------
 # Facturación VMR / VM: modificar filas y cargar facturación nueva
 # ---------------------------------------------------------------------------
-FACTURACION = {"VMR": ("Facturación VMR", "facturacion_vmr"), "VM": ("Facturación VM", "facturacion_vm")}
+FACTURACION = {"VMR": ("Prácticas VMR", "facturacion_vmr"), "VM": ("Prácticas VM", "facturacion_vm")}
 # campo → (clave en las columnas que detecta el módulo, nombre de columna por defecto, etiqueta)
 _CAMPOS_FX = {
     "mes": ("mes", "mes", "Mes"),

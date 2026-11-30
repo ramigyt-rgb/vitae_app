@@ -1,6 +1,6 @@
-"""Criopreservación al día sola: lo que aparece en Facturación VMR y en la Agenda se carga sin pedir confirmación.
+"""Criopreservación al día sola: lo que aparece en Prácticas VMR y en la Agenda se carga sin pedir confirmación.
 
-- **Mantenimiento facturado a una obra social** (Facturación VMR: «mantenimiento» + crio / embriones / óvulos /
+- **Mantenimiento facturado a una obra social** (Prácticas VMR: «mantenimiento» + crio / embriones / óvulos /
   semen; no particular) → cobertura de obra social por 12 meses en la crio de esa paciente. Sólo si la factura es
   de cerca del vencimiento o después (desde 4 meses antes) y posterior a lo que ya decía la planilla.
 - **Crio nueva facturada** (criopreservación / vitrificación que no es mantenimiento) de una paciente que no tiene
@@ -96,7 +96,7 @@ def sincronizar(raw: pd.DataFrame | None, mov: pd.DataFrame | None, raw_fact: pd
     refs = set(m["ref"]) | set(x["ref"])
     hechos: list[str] = []
     cambio_x = cambio_m = False
-    # 1) Facturación VMR: coberturas y crios nuevas
+    # 1) Prácticas VMR: coberturas y crios nuevas
     try:
         fact = _facturacion(raw_fact)
     except Exception:
@@ -131,7 +131,7 @@ def sincronizar(raw: pd.DataFrame | None, mov: pd.DataFrame | None, raw_fact: pd
                     continue
                 res = cr.registrar_pago(x, m, None, None, r["id"], usuario=cr.AUTOMATICO, fecha_=f["_f"],
                                         forma="Obra social", meses=12, hoy=hoy,
-                                        detalle=f"Facturado a {os_} en Facturación VMR: {f['_procedimiento']}")
+                                        detalle=f"Facturado a {os_} en Prácticas VMR: {f['_procedimiento']}")
                 if res["error"]:
                     continue
                 m = res["mov"]
@@ -155,8 +155,8 @@ def sincronizar(raw: pd.DataFrame | None, mov: pd.DataFrame | None, raw_fact: pd
                 fila.update({"id": f"CR-{ref.split(':')[1][:10]}", "tipo": tipo, "fecha_crio": f["_f"].strftime("%Y-%m-%d"),
                              "paciente": cr._txt(f["_paciente"]).upper(), "obra_social": os_,
                              "medico": cr._txt(f.get("_medico", "")).upper().replace("SIN MÉDICO", ""),
-                             "primer_anio": "Sin dato", "estado": cr.VIGENTE, "hoja": "Facturación VMR", "ref": ref,
-                             "revisar": "cargada sola desde Facturación VMR: completar cantidad, primer año y contacto",
+                             "primer_anio": "Sin dato", "estado": cr.VIGENTE, "hoja": "Prácticas VMR", "ref": ref,
+                             "revisar": "cargada sola desde Prácticas VMR: completar cantidad, primer año y contacto",
                              "creado_por": cr.AUTOMATICO, "creado_el": cr._ahora()})
                 x = pd.concat([x, pd.DataFrame([fila], columns=x.columns)], ignore_index=True)
                 refs.add(ref)

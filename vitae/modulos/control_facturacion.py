@@ -722,7 +722,7 @@ def render_agenda(ctx: dict[str, Any], *, guardar: Callable[[pd.DataFrame], Any]
     ed = st.data_editor(tab[["Agregar", "Fecha", "Paciente", "Procedimiento", "Médico", "Obra social", "Importe"]],
                         hide_index=True, use_container_width=True, key=f"{key}_ag_{rev}",
                         disabled=["Fecha", "Paciente", "Procedimiento", "Médico"])
-    if st.button(f"Agregar a Facturación {empresa}", key=f"{key}_ag_ok", icon=":material/add:"):
+    if st.button(f"Agregar a Prácticas {empresa}", key=f"{key}_ag_ok", icon=":material/add:"):
         nuevo = raw
         for i, r in ed[ed["Agregar"]].iterrows():
             cir = c["agenda"].iloc[i].to_dict() | {"Obra social": r["Obra social"]}

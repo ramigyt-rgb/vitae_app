@@ -358,7 +358,9 @@ def _safe_div(a: float, b: float) -> float:
 
 
 def _is_facturacion(module_name: str, table: str) -> bool:
-    ident = _norm(f"{module_name} {table}")
+    """Prácticas VMR / VM (pestañas facturacion_vmr / facturacion_vm). Los módulos Facturación VMR / VM nuevos son
+    las facturas de ARCA (pestañas arca_*) y no pasan por acá."""
+    ident = _norm(str(table))
     return "facturacion" in ident and ("vmr" in ident or re.search(r"(^|_)vm($|_)", ident) is not None)
 
 
@@ -544,7 +546,7 @@ def _hero(company: str) -> None:
         f"""
         <div class="fx-hero">
           <div class="fx-kicker">VITAE · Revenue Intelligence</div>
-          <div class="fx-title">Centro Inteligente de Facturación {company}</div>
+          <div class="fx-title">Centro Inteligente de Prácticas {company}</div>
           <div class="fx-sub">Facturación, cobranza, mora, velocidad de cobro, concentración, producción, calidad de datos, proyección y prioridades de gestión en una sola capa ejecutiva. Todo se calcula sobre la información ya cargada en Google Sheets; este centro no modifica la base.</div>
         </div>
         """,
@@ -1120,7 +1122,7 @@ def _encabezado(module_name: str, company: str, key: str) -> None:
         st.markdown(
             f"""
             <div class="fx-head"><div>
-              <div class="fx-head-kicker">Facturación · {company}</div>
+              <div class="fx-head-kicker">Prácticas · {company}</div>
               <div class="fx-head-title">{module_name}</div>
               <div class="fx-head-sub">{_EMPRESAS.get(company, company)} · datos de Google Sheets</div>
             </div></div>
