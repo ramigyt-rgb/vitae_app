@@ -64,6 +64,7 @@ TABLAS = {
     "gastos_comunes": "Gastos comunes", "agenda_quirofano": "Agenda Quirófano", "gine_vitae": "Gine Vitae",
     gf.TABLA: "Gine Vitae · Formularios", "tareas_pendientes": "Tareas Pendientes", "vencimientos": "Vencimientos",
     "contratos": "Contratos", "valores_alquileres": "Valores Alquileres", "mamografia": "Mamografía",
+    "inversiones": "Inversiones", "inversiones_movimientos": "Inversiones · cronograma",
 }
 
 
@@ -308,6 +309,18 @@ def tareas(df: pd.DataFrame | None, hoy: pd.Timestamp) -> dict[str, Any]:
             "alta": r["alta"]}
 
 
+def inversiones(df_i: pd.DataFrame | None, df_m: pd.DataFrame | None, hoy: pd.Timestamp) -> dict[str, Any]:
+    """Mismo cálculo que el módulo Inversiones (por moneda; dólares y pesos no se suman)."""
+    from vitae.modulos import inversiones as iv
+
+    if _vacio(df_i):
+        return {"hay": False}
+    inv, mov = iv.preparar(df_i, df_m)
+    r = iv.resumen(inv, mov, hoy.date())
+    r["hay"] = bool(r["por_moneda"]) or bool(r["prospectos"])
+    return r
+
+
 def vencimientos(df: pd.DataFrame | None, hoy: pd.Timestamp) -> dict[str, Any]:
     """Mismo cálculo que el módulo Vencimientos (documentos, habilitaciones, pólizas…)."""
     from vitae.modulos import vencimientos as vc
@@ -388,6 +401,7 @@ def calcular(dfs: dict[str, pd.DataFrame], mes: str, hoy: pd.Timestamp | None = 
     m["gine"] = _seguro(lambda: gine(g("gine_vitae"), mes, p.get("gine")))
     m["formularios"] = _seguro(lambda: formularios(g(gf.TABLA), mes))
     m["tareas"] = _seguro(lambda: tareas(g("tareas_pendientes"), hoy))
+    m["inversiones"] = _seguro(lambda: inversiones(g("inversiones"), g("inversiones_movimientos"), hoy))
     m["vencimientos"] = _seguro(lambda: vencimientos(g("vencimientos"), hoy))
     m["contratos"] = _seguro(lambda: contratos(g("contratos"), g("valores_alquileres"), hoy))
     m["alquileres"] = _seguro(lambda: alquileres(g("valores_alquileres"), hoy))
@@ -427,6 +441,11 @@ def alertas(m: dict[str, Any]) -> list[dict[str, str]]:
     for e, i in m["impuestos"].items():
         if i.get("vencido", 0) > 0.5:
             add("alta", f"Impuestos vencidos {e}", pesos(i["vencido"], 0), f"Deudas Impositivas {e}")
+    from vitae.modulos import inversiones as _iv
+
+    for mon, x in m.get("inversiones", {}).get("por_moneda", {}).items():
+        if x.get("atrasado", 0) > 0.004:
+            add("alta", "Intereses atrasados a inversores", _iv.dinero(x["atrasado"], mon, 0), "Inversiones")
     from vitae.modulos.vencimientos import lista_corta
 
     v = m["vencimientos"]
@@ -687,6 +706,27 @@ def html_tarjetas(m: dict[str, Any]) -> str:
                     sub_v=f"CMS por cobrar {pesos(mg_['pendiente_cms'], 0)} · OSDE {pesos(mg_['pendiente_osde'], 0)}",
                     alerta_sub=False, clase_v="pg-mal" if mg_["resultado_mes"] < -0.5 else "")
     tarjetas.append(_tarjeta("Operación", f"{mes_txt} y próximos días", VERDE, o))
+
+    # Inversiones
+    iv_ = m.get("inversiones", {})
+    if iv_.get("hay"):
+        from vitae.modulos import inversiones as _iv
+
+        c_ = ""
+        for mon, x in iv_["por_moneda"].items():
+            c_ += _linea(f"Capital invertido ({mon})", _iv.dinero(x["capital"], mon, 0),
+                         sub_k=_plural(x["inversores"], "inversor", "inversores") + " activos",
+                         sub_v=f"Intereses {_iv.dinero(x['interes_mensual'], mon, 0)} por mes")
+            c_ += _linea("A pagar este mes", _iv.dinero(x["mes_actual"], mon, 0),
+                         sub_v=(f"{_iv.dinero(x['atrasado'], mon, 0)} atrasado" if x["atrasado"] > 0.004 else "al día"),
+                         alerta_sub=x["atrasado"] > 0.004)
+            c_ += _linea("Deuda con inversores", _iv.dinero(x["deuda"], mon, 0),
+                         sub_k="capital a devolver + intereses que faltan", tot=True)
+        if iv_.get("prospectos"):
+            pot = " · ".join(_iv.dinero(v, mn, 0) for mn, v in iv_.get("potencial", {}).items())
+            c_ += _linea("Prospectos", _plural(iv_["prospectos"], "en conversación", "en conversación"),
+                         sub_v=(f"posible {pot}" if pot else ""))
+        tarjetas.append(_tarjeta("Inversiones", "Inversores en la empresa", BORDO, c_))
     return _CSS + '<div class="pg-grid">' + "".join(tarjetas) + "</div>"
 
 
@@ -719,6 +759,11 @@ def excel_resumen(m: dict[str, Any]) -> bytes:
             filas.append(("Obligaciones", f"Cuenta corriente {e} a cobrar", round(c["a_cobrar"], 2)))
     if m["deuda_total"].get("hay"):
         filas.append(("Obligaciones", f"Deuda total ARS ({m['deuda_total']['corte']})", round(m["deuda_total"]["ars"], 2)))
+    for mon, x in m.get("inversiones", {}).get("por_moneda", {}).items():
+        filas.append(("Inversiones", f"Capital invertido ({mon})", round(x["capital"], 2)))
+        filas.append(("Inversiones", f"Intereses por mes ({mon})", round(x["interes_mensual"], 2)))
+        filas.append(("Inversiones", f"Deuda con inversores ({mon})", round(x["deuda"], 2)))
+        filas.append(("Inversiones", f"Atrasado ({mon})", round(x["atrasado"], 2)))
     aq = m.get("alquileres", {})
     if aq.get("hay"):
         filas.append(("Alquileres", f"A cobrar ({nombre_mes(aq['mes'])})", round(aq["a_cobrar"], 2)))

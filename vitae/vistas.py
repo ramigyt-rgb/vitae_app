@@ -428,7 +428,8 @@ def _auth_is_admin(user: dict[str, Any] | None = None) -> bool:
 
 # Funciones dentro de cada módulo (cargar / editar / borrar): vitae/core/permisos.py.
 _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formularios": "Gine Vitae",
-                        "caja_administracion_historial": "Caja Administración"}
+                        "caja_administracion_historial": "Caja Administración",
+                        "inversiones_movimientos": "Inversiones"}
 
 
 def _auth_funciones(modulo: str, user: dict[str, Any] | None = None) -> set[str]:
@@ -2028,7 +2029,7 @@ def _dg_category(module_name: str, cfg: Dict[str, Any]) -> str:
         f"{module_name} {cfg.get('table', '')} {cfg.get('tipo', '')}"
     )
     detail = _dg_norm(cfg.get("descripcion", ""))
-    if "farmacia" in identity or "caja administracion" in identity:
+    if "farmacia" in identity or "caja administracion" in identity or "inversion" in identity:
         return "Excluir"  # Caja Administración: lo rendido ya está en Caja VMR
     if "convenio" in identity or "nomenclador" in identity:
         return "Convenios"
@@ -21269,6 +21270,18 @@ def render_facturacion_pro(
         )
         return
 
+
+    # INVERSIONES: inversores, capital, intereses mes a mes, proyección, simulador y prospectos.
+    if str(table).lower() == "inversiones":
+        from vitae.modulos import inversiones as _iv
+
+        try:
+            _iv.render(st, leer=get_df, guardar=lambda t, df_nuevo: sync_df_to_sheet(t, df_nuevo))
+        except Exception as exc:
+            if type(exc).__name__ in {"RerunException", "StopException"}:
+                raise
+            _vitae_render_error("No pude abrir Inversiones.", exc, context="inversiones")
+        return
 
     # TAREAS PENDIENTES: igual a la planilla (fecha, tarea, prioridad, estado, observaciones).
     if str(table).lower() == "tareas_pendientes":
