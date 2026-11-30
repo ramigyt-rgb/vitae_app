@@ -38,10 +38,10 @@ PORCENTAJE_DESDE_INICIAL = {"Dra. Graciela Soler": "2026-12-01"}
 
 COL_FACTURAS = ["id", "profesional", "canal", "periodo", "fecha", "numero", "detalle", "importe", "porcentaje",
                 "estado", "fecha_cobro", "observaciones", "creado_en", "codigo", "obra_social", "valor", "cantidad",
-                "arca_id", "receptor"]
+                "arca_id", "receptor", "cms_nro", "prestacion", "liquidacion", "liquidado"]
 CMS = "CMS"
 COL_PAGOS = ["id", "profesional", "fecha", "importe", "medio", "periodo", "comprobante", "observaciones", "creado_en"]
-COL_PROFESIONALES = ["id", "nombre", "cuit", "porcentaje", "activo", "observaciones", "porcentaje_desde"]
+COL_PROFESIONALES = ["id", "nombre", "cuit", "porcentaje", "activo", "observaciones", "porcentaje_desde", "matricula"]
 COL_ARCA = ["profesional", "id", "sentido", "fecha", "tipo_codigo", "tipo", "punto_venta", "numero", "numero_hasta",
             "cae", "cuit", "doc_tipo", "doc_numero", "contraparte", "moneda", "tipo_cambio", "neto_gravado",
             "no_gravado", "exento", "otros_tributos", "iva", "total", "origen", "importado_el", "importado_por"]
@@ -391,7 +391,7 @@ def aplicar_edicion(raw: pd.DataFrame | None, tabla: str, editada: pd.DataFrame)
         if k is None:
             continue
         for c in COLUMNAS[tabla]:
-            if c in ("id", "creado_en", "arca_id") or c not in e.columns:
+            if c in ("id", "creado_en", "arca_id", "cms_nro", "prestacion", "liquidacion", "liquidado") or c not in e.columns:
                 continue
             v = r[c]
             if c in ("fecha", "fecha_cobro", "porcentaje_desde"):
@@ -417,7 +417,8 @@ def aplicar_edicion(raw: pd.DataFrame | None, tabla: str, editada: pd.DataFrame)
         x["obra_social"] = x["obra_social"].str.upper()
         # Cobrada sin fecha de cobro: hoy. Vuelve a pendiente: sin fecha de cobro.
         cob = x["estado"].str.lower().str.startswith("cobrad")
-        x.loc[cob & (x["fecha_cobro"] == ""), "fecha_cobro"] = date.today().strftime("%Y-%m-%d")
+        # (lo liquidado por el CMS sin fecha conocida queda sin fecha: no es de hoy)
+        x.loc[cob & (x["fecha_cobro"] == "") & (x["liquidacion"] == ""), "fecha_cobro"] = date.today().strftime("%Y-%m-%d")
         x.loc[~cob, "fecha_cobro"] = ""
     return x
 
@@ -527,8 +528,10 @@ def _filtro_periodo(st: Any, fac: pd.DataFrame, pag: pd.DataFrame, key: str) -> 
     return anio, ("" if mes == "Todos" else mes)
 
 
-def _tabla_pesos(st: Any, df: pd.DataFrame, columnas_pesos: list[str], **k: Any) -> None:
+def _tabla_pesos(st: Any, df: pd.DataFrame, columnas_pesos: list[str], column_config: dict | None = None,
+                **k: Any) -> None:
     cfg = {c: st.column_config.NumberColumn(c, format="$ %.2f") for c in columnas_pesos if c in df.columns}
+    cfg.update(column_config or {})
     st.dataframe(df, hide_index=True, use_container_width=True, column_config=cfg, **k)
 
 
@@ -564,8 +567,15 @@ def render(st: Any, almacen: Almacen, hoy: date | None = None) -> None:
     if seccion == "Resumen":
         pro.render_resumen(st, almacen, fac, pag, prof, nombres, hoy)
     elif seccion == "CMS":
-        _render_cms(st, almacen, fac, prof, nombres, hoy)
-        pro.adjuntos_cms(st, almacen, fac)
+        from vitae.modulos import fm_cms
+
+        vista_cms = st.segmented_control("CMS", fm_cms.VISTAS, default=fm_cms.VISTAS[0], key="fm_cms_vista",
+                                         label_visibility="collapsed") or fm_cms.VISTAS[0]
+        if vista_cms == "Registros":
+            _render_cms(st, almacen, fac, prof, nombres, hoy)
+            pro.adjuntos_cms(st, almacen, fac)
+        else:
+            fm_cms.render(st, almacen, vista_cms, fac, prof, nombres, hoy)
     elif seccion == "Facturas":
         _render_facturas(st, almacen, fac[fac["canal"] != CMS], prof, nombres, hoy)
         pro.adjuntos_facturas(st, almacen, fac[fac["canal"] != CMS])
@@ -655,15 +665,15 @@ def _render_cms(st: Any, almacen: Almacen, fac: pd.DataFrame, prof: pd.DataFrame
     st.markdown("##### Registros")
     x = x.sort_values("_fecha", ascending=False, na_position="last", kind="mergesort")
     vista = pd.DataFrame({
-        "id": x["id"], "codigo": x["codigo"], "valor": x["_valor"], "cantidad": x["_cantidad"],
+        "id": x["id"], "cms_nro": x["cms_nro"], "codigo": x["codigo"], "valor": x["_valor"], "cantidad": x["_cantidad"],
         "obra_social": x["obra_social"], "fecha": x["_fecha"].dt.date, "importe": x["_importe"],
         "profesional": x["profesional"], "estado": x["estado"], "Borrar": False})
     cc = st.column_config
     editada = st.data_editor(
-        vista, key="fm_cms_editor", hide_index=True, use_container_width=True, disabled=["id", "importe"],
+        vista, key="fm_cms_editor", hide_index=True, use_container_width=True, disabled=["id", "importe", "cms_nro"],
         column_order=[k for k in vista.columns if k != "id"],
         column_config={
-            "codigo": cc.TextColumn("Código"), "valor": cc.NumberColumn("Valor", format="$ %.2f", min_value=0.0),
+            "cms_nro": cc.TextColumn("N° CMS"), "codigo": cc.TextColumn("Código"), "valor": cc.NumberColumn("Valor", format="$ %.2f", min_value=0.0),
             "cantidad": cc.NumberColumn("Cantidad", min_value=0.0, format="%g"),
             "obra_social": cc.TextColumn("Obra social"), "fecha": cc.DateColumn("Fecha", format="DD/MM/YYYY"),
             "importe": cc.NumberColumn("Importe", format="$ %.2f"),
@@ -825,15 +835,16 @@ def _render_cuenta(st: Any, fac: pd.DataFrame, pag: pd.DataFrame, nombres: list[
 
 
 def _render_profesionales(st: Any, almacen: Almacen, prof: pd.DataFrame) -> None:
-    vista = pd.DataFrame({"id": prof["id"], "nombre": prof["nombre"], "cuit": prof["cuit"],
+    vista = pd.DataFrame({"id": prof["id"], "nombre": prof["nombre"], "cuit": prof["cuit"], "matricula": prof["matricula"],
                           "porcentaje": prof["porcentaje"].map(_pct),
                           "porcentaje_desde": pd.to_datetime(prof["porcentaje_desde"], errors="coerce").dt.date,
                           "activo": prof["activo"].map(_activo), "observaciones": prof["observaciones"]})
     cc = st.column_config
     editada = st.data_editor(
         vista, key="fm_prof_editor", hide_index=True, use_container_width=True, num_rows="dynamic",
-        column_order=["nombre", "cuit", "porcentaje", "porcentaje_desde", "activo", "observaciones"],
+        column_order=["nombre", "cuit", "matricula", "porcentaje", "porcentaje_desde", "activo", "observaciones"],
         column_config={"nombre": cc.TextColumn("Profesional", required=True), "cuit": cc.TextColumn("CUIT"),
+                       "matricula": cc.TextColumn("Matrícula"),
                        "porcentaje": cc.NumberColumn("% facturador", min_value=0.0, max_value=100.0, format="%.2f"),
                        "porcentaje_desde": cc.DateColumn("% desde (facturas)", format="DD/MM/YYYY"),
                        "activo": cc.CheckboxColumn("Activo"), "observaciones": cc.TextColumn("Observaciones")})
