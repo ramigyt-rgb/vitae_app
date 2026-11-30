@@ -528,11 +528,49 @@ def _filtro_periodo(st: Any, fac: pd.DataFrame, pag: pd.DataFrame, key: str) -> 
     return anio, ("" if mes == "Todos" else mes)
 
 
+COLOR = "#8C2853"
+
+
+def _porcentaje_txt(v: Any, signo: bool = False) -> str:
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return ""
+    if x != x:
+        return ""
+    return (f"{x:+.1f}" if signo else f"{x:.1f}").replace(".", ",") + " %"
+
+
+def _tarjetas(st: Any, items: list[tuple]) -> None:
+    """Fila de tarjetas (título, valor, pie[, color]): los importes largos entran enteros (st.metric los corta)."""
+    filas = [(t[0], str(t[1]), str(t[2] or "") if len(t) > 2 else "", t[3] if len(t) > 3 else COLOR) for t in items]
+    try:
+        from vitae.core.ui import tarjetas_kpi
+
+        tarjetas_kpi(filas)
+    except Exception:
+        for col, (a, b, c, _) in zip(st.columns(len(filas)), filas):
+            col.metric(a, b, c or None, delta_color="off")
+
+
 def _tabla_pesos(st: Any, df: pd.DataFrame, columnas_pesos: list[str], column_config: dict | None = None,
-                **k: Any) -> None:
-    cfg = {c: st.column_config.NumberColumn(c, format="$ %.2f") for c in columnas_pesos if c in df.columns}
-    cfg.update(column_config or {})
-    st.dataframe(df, hide_index=True, use_container_width=True, column_config=cfg, **k)
+                 porcentajes: list[str] | None = None, variaciones: list[str] | None = None, **k: Any) -> None:
+    """Tabla con los importes como en Argentina ($ 1.234.567,89) y los % con coma, sin perder el orden numérico."""
+    cfg = dict(column_config or {})
+    plata = [c for c in columnas_pesos if c in df.columns]
+    pct = [c for c in (porcentajes or []) if c in df.columns]
+    var = [c for c in (variaciones or []) if c in df.columns]
+    datos: Any = df
+    if len(df) and (plata or pct or var):
+        try:
+            fmt = {c: (lambda v: "" if v is None or v != v else pesos(v)) for c in plata}
+            fmt.update({c: (lambda v: _porcentaje_txt(v)) for c in pct})
+            fmt.update({c: (lambda v: _porcentaje_txt(v, True)) for c in var})
+            datos = df.style.format(fmt)
+        except Exception:
+            datos = df
+            cfg = {**{c: st.column_config.NumberColumn(c, format="$ %.2f") for c in plata}, **cfg}
+    st.dataframe(datos, hide_index=True, use_container_width=True, column_config=cfg, **k)
 
 
 def _guardar(st: Any, almacen: Almacen, tabla: str, df: pd.DataFrame, ok: str) -> None:
@@ -655,10 +693,9 @@ def _render_cms(st: Any, almacen: Almacen, fac: pd.DataFrame, prof: pd.DataFrame
     if x.empty:
         st.info("No hay liquidaciones de CMS con estos filtros.")
         return
-    c = st.columns(3)
-    c[0].metric("Liquidado CMS", pesos(x["_facturado"].sum()))
-    c[1].metric("Honorarios facturador", pesos(x["_honorarios"].sum()))
-    c[2].metric("Prestaciones", f"{x.loc[~x['_anulada'], '_cantidad'].sum():g}")
+    _tarjetas(st, [("Presentado CMS", pesos(x["_facturado"].sum()), f"{len(x)} registros"),
+                   ("Honorarios del facturador", pesos(x["_honorarios"].sum()), ""),
+                   ("Consultas / prestaciones", f"{x.loc[~x['_anulada'], '_cantidad'].sum():,.0f}".replace(",", "."), "")])
     st.markdown("##### Por obra social y mes")
     tabla = cms_por_obra_social(x)
     _tabla_pesos(st, tabla, [col for col in tabla.columns if col != "Obra social"])
@@ -724,10 +761,9 @@ def _render_facturas(st: Any, almacen: Almacen, fac: pd.DataFrame, prof: pd.Data
     if x.empty:
         st.info("No hay facturas con estos filtros.")
         return
-    c = st.columns(3)
-    c[0].metric("Facturado", pesos(x["_facturado"].sum()))
-    c[1].metric("Honorarios facturador", pesos(x["_honorarios"].sum()))
-    c[2].metric("Pendiente de cobro", pesos(x.loc[~x["_cobrada"], "_facturado"].sum()))
+    _tarjetas(st, [("Facturado", pesos(x["_facturado"].sum()), f"{len(x)} facturas"),
+                   ("Honorarios del facturador", pesos(x["_honorarios"].sum()), ""),
+                   ("Pendiente de cobro", pesos(x.loc[~x["_cobrada"], "_facturado"].sum()), "")])
     vista = pd.DataFrame({
         "id": x["id"], "fecha": x["_fecha"].dt.date, "profesional": x["profesional"], "canal": x["canal"],
         "periodo": x["_periodo"], "numero": x["numero"], "detalle": x["detalle"], "importe": x["_importe"],
@@ -756,12 +792,11 @@ def _render_facturas(st: Any, almacen: Almacen, fac: pd.DataFrame, prof: pd.Data
 def _render_pagos(st: Any, almacen: Almacen, fac: pd.DataFrame, pag: pd.DataFrame, nombres: list[str],
                   hoy: date) -> None:
     r = resumen(fac, pag, nombres)
+    r = r[(r["Facturado"] != 0) | (r["Pagado"] != 0)] if not r.empty else r
     if not r.empty:
-        c = st.columns(max(len(r), 1))
-        for col, (_, fila) in zip(c, r.iterrows()):
-            col.metric(f"Saldo {fila['Profesional']}", pesos(fila["Saldo"]),
-                       f"honorarios {pesos(fila['Honorarios facturador'])} · pagado {pesos(fila['Pagado'])}",
-                       delta_color="off")
+        _tarjetas(st, [(f"Saldo {fila['Profesional']}", pesos(fila["Saldo"]),
+                        f"honorarios {pesos(fila['Honorarios facturador'])} · pagado {pesos(fila['Pagado'])}")
+                       for _, fila in r.iterrows()])
     with st.expander("Registrar pago del profesional", expanded=pag.empty):
         with st.form("fm_nuevo_pago", clear_on_submit=True):
             a, b, c = st.columns(3)
@@ -816,7 +851,7 @@ def _render_cuenta(st: Any, fac: pd.DataFrame, pag: pd.DataFrame, nombres: list[
     quien = st.selectbox("Profesional", todos, key="fm_cc_prof")
     pm = por_mes(fac, pag, quien)
     saldo = float(pm["Saldo acumulado"].iloc[-1]) if len(pm) else 0.0
-    st.metric("Saldo a cobrarle", pesos(saldo))
+    _tarjetas(st, [("Saldo a cobrarle", pesos(saldo), quien)])
     if pm.empty:
         st.info("Sin facturas ni pagos todavía.")
         return
