@@ -62,6 +62,7 @@ from vitae.vistas import (
     require_vitae_login,
     corte_automatico_deuda_total,
     plegar_menu_al_iniciar,
+    respaldo_automatico,
     _auth_can_access,
     _auth_ve_pacientes,
     _auth_ve_facturacion_medicos,
@@ -183,6 +184,7 @@ def main() -> None:
     # LOGIN GLOBAL: nada de la aplicación se construye antes de autenticar.
     require_vitae_login()
     corte_automatico_deuda_total()  # fin de mes: corte de Deuda total con los datos de los módulos
+    respaldo_automatico()  # una vez por día: la planilla entera a la carpeta de respaldo (si está configurada)
 
     logo = logo_data_uri()
     if logo:

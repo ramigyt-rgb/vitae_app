@@ -20,7 +20,7 @@ from vitae.ia.acciones import (_escribir_fecha, _escribir_importe, _escribir_mes
                                _texto)
 
 MAX_FILAS = 100            # una sola acción no toca más de esto
-_PROHIBIDAS = {"usuarios_vitae", "luz_memoria", "luz_chat", "ia_conocimiento", "pacientes", "pacientes_accesos",
+_PROHIBIDAS = {"usuarios_vitae", "vitae_accesos", "luz_memoria", "luz_chat", "ia_conocimiento", "pacientes", "pacientes_accesos",
                "mamografia", "fm_facturas", "fm_pagos", "fm_profesionales",
                "criopreservacion", "crio_movimientos", "crio_tarifas", "crio_mensajes", "crio_protocolo",
                "med_movimientos", "med_catalogo", "med_precios_historial"}  # el stock sólo se mueve desde el módulo
