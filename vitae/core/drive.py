@@ -49,3 +49,46 @@ def subir(nombre: str, contenido: bytes, carpeta_id: str, mime: str = "applicati
         raise ErrorDrive(f"Drive contestó {r.status_code}.")
     datos = r.json()
     return datos.get("webViewLink") or f"https://drive.google.com/file/d/{datos.get('id', '')}/view"
+
+
+def _sesion() -> Any:
+    from google.auth.transport.requests import AuthorizedSession
+
+    return AuthorizedSession(_credenciales())
+
+
+def exportar(file_id: str, mime: str) -> bytes:
+    """Exporta un archivo de Google (por ejemplo, la planilla entera en Excel). Drive exporta hasta ~10 MB."""
+    r = _sesion().get(f"https://www.googleapis.com/drive/v3/files/{file_id}/export", params={"mimeType": mime},
+                      timeout=120)
+    if r.status_code >= 300:
+        raise ErrorDrive(f"Drive no pudo exportar ({r.status_code}).")
+    return r.content
+
+
+def listar(carpeta_id: str, empieza: str = "") -> list[dict[str, str]]:
+    """Archivos de la carpeta (id y nombre), opcionalmente los que empiezan con un texto."""
+    q = f"'{carpeta_id}' in parents and trashed = false"
+    if empieza:
+        q += " and name contains '" + empieza.replace("'", "\\'") + "'"
+    out, token = [], None
+    while True:
+        params = {"q": q, "fields": "nextPageToken, files(id, name)", "pageSize": 200, "supportsAllDrives": "true",
+                  "includeItemsFromAllDrives": "true"}
+        if token:
+            params["pageToken"] = token
+        r = _sesion().get("https://www.googleapis.com/drive/v3/files", params=params, timeout=60)
+        if r.status_code >= 300:
+            raise ErrorDrive("No puedo ver la carpeta: revisá que esté compartida con la cuenta de servicio.")
+        datos = r.json()
+        out += datos.get("files", [])
+        token = datos.get("nextPageToken")
+        if not token:
+            return out
+
+
+def borrar(file_id: str) -> None:
+    r = _sesion().delete(f"https://www.googleapis.com/drive/v3/files/{file_id}", params={"supportsAllDrives": "true"},
+                         timeout=60)
+    if r.status_code >= 300 and r.status_code != 404:
+        raise ErrorDrive(f"Drive no dejó borrar ({r.status_code}).")

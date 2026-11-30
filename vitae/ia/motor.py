@@ -41,7 +41,7 @@ except Exception:  # pragma: no cover
 TABLA_CONOCIMIENTO = "ia_conocimiento"
 # Pestañas que la IA NUNCA lee (datos de acceso de usuarios).
 # (pacientes: datos sensibles de salud, Ley 25.326 → la IA no los lee).
-_TABLAS_PROHIBIDAS = {"usuarios_vitae", "pacientes", "pacientes_accesos", "mamografia",
+_TABLAS_PROHIBIDAS = {"usuarios_vitae", "vitae_accesos", "pacientes", "pacientes_accesos", "mamografia",
                       "fm_facturas", "fm_pagos", "fm_profesionales",
                "criopreservacion", "crio_movimientos", "crio_tarifas", "crio_mensajes", "crio_protocolo"}  # fm_*: Facturación Médicos (del profesional)  # mamografia: nombres de pacientes
 # Pestañas adicionales útiles fuera de MODULES.

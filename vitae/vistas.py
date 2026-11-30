@@ -190,8 +190,9 @@ _VITAE_USERS_LOCAL_FILE = BASE_DIR / ".vitae_users.json"
 _VITAE_USER_COLUMNS = [
     "id", "usuario", "nombre", "email", "rol", "activo", "empresas",
     "permisos", "password_hash", "password_salt", "creado_en",
-    "actualizado_en", "ultimo_acceso",
+    "actualizado_en", "ultimo_acceso", "dos_pasos", "dos_pasos_codigos",
 ]
+_DATOS_SECRETOS_USUARIO = ("password_hash", "password_salt", "dos_pasos", "dos_pasos_codigos")
 _VITAE_ROLES = [
     "Administrador",
     "Dirección",
@@ -293,6 +294,8 @@ def _auth_normalize_users(df: pd.DataFrame | None) -> pd.DataFrame:
         if col not in result.columns:
             result[col] = ""
     result = result[_VITAE_USER_COLUMNS].copy()
+    for col in ("dos_pasos", "dos_pasos_codigos"):
+        result[col] = result[col].fillna("").astype(str).str.strip().replace({"nan": "", "None": ""})
     result["usuario"] = result["usuario"].fillna("").astype(str).str.strip().str.lower()
     result["nombre"] = result["nombre"].fillna("").astype(str).str.strip()
     result["email"] = result["email"].fillna("").astype(str).str.strip()
@@ -805,10 +808,12 @@ def _auth_login_css() -> None:
 
 def _auth_set_session(user_row: pd.Series | dict[str, Any]) -> None:
     user = dict(user_row)
-    user.pop("password_hash", None)
-    user.pop("password_salt", None)
+    for k in _DATOS_SECRETOS_USUARIO:
+        user.pop(k, None)
     st.session_state["vitae_auth_user"] = user
     st.session_state["vitae_auth_at"] = _auth_now()
+    st.session_state["vitae_ultima_actividad"] = time.time()
+    st.session_state.pop("vitae_2fa_pendiente", None)
     st.session_state["vitae_auth_failures"] = 0
     st.session_state.pop("vitae_auth_lock_until", None)
     st.session_state.pop("vitae_current_module", None)  # cada sesión arranca sin pantalla previa
@@ -816,7 +821,7 @@ def _auth_set_session(user_row: pd.Series | dict[str, Any]) -> None:
 
 def _auth_logout() -> None:
     for key in ["vitae_auth_user", "vitae_auth_at", "vitae_auth_failures", "vitae_auth_lock_until",
-                "vitae_current_module"]:
+                "vitae_current_module", "vitae_ultima_actividad", "vitae_2fa_pendiente", "vitae_2fa_nuevo"]:
         st.session_state.pop(key, None)
 
 
@@ -897,6 +902,11 @@ def render_vitae_login() -> None:
         st.markdown('<div class="vitae-security-note">Las contraseñas se almacenan con hash PBKDF2-SHA256 y salt individual; nunca se guarda la contraseña en texto plano.</div>', unsafe_allow_html=True)
         return
 
+    if st.session_state.pop("vitae_sesion_vencida", False):
+        st.info("Tu sesión se cerró por inactividad. Volvé a ingresar.")
+    if st.session_state.get("vitae_2fa_pendiente"):
+        _auth_render_segundo_paso(users)
+        return
     lock_until = float(st.session_state.get("vitae_auth_lock_until", 0) or 0)
     if lock_until > time.time():
         remaining = int(lock_until - time.time()) + 1
@@ -910,7 +920,14 @@ def render_vitae_login() -> None:
             password = st.text_input("Contraseña", type="password", autocomplete="current-password")
             submit = st.form_submit_button("Ingresar a Vitae", type="primary", use_container_width=True)
         if submit:
+            from vitae.core import seguridad as _seg
+
             key = username.strip().lower()
+            espera = _seg.BLOQUEOS.bloqueado(key) if key else 0
+            if espera:
+                _seg.registrar_acceso(key, "Bloqueado", _auth_ip())
+                st.error(f"Ese usuario está bloqueado por intentos fallidos. Probá de nuevo en {espera // 60 + 1} minutos.")
+                return
             match = users[users["usuario"] == key]
             valid = False
             if not match.empty:
@@ -918,14 +935,17 @@ def render_vitae_login() -> None:
                 valid = _auth_bool(row.get("activo")) and _auth_verify_password(
                     password, row.get("password_hash", ""), row.get("password_salt", "")
                 )
-            if valid:
-                idx = match.index[0]
-                users.loc[idx, "ultimo_acceso"] = _auth_now()
-                users.loc[idx, "actualizado_en"] = users.loc[idx, "actualizado_en"] or _auth_now()
-                _auth_save_users(users)
-                _auth_set_session(users.loc[idx])
+            if valid and str(match.iloc[0].get("dos_pasos", "") or "").strip():
+                st.session_state["vitae_2fa_pendiente"] = key  # falta el código del celular
                 st.rerun()
+            elif valid:
+                _seg.BLOQUEOS.ok(key)
+                _seg.registrar_acceso(key, "Ingreso", _auth_ip())
+                _auth_completar_ingreso(users, match.index[0])
             else:
+                if key and _seg.BLOQUEOS.fallo(key):
+                    _seg.registrar_acceso(key, "Bloqueado", _auth_ip())
+                _seg.registrar_acceso(key, "Clave incorrecta" if not match.empty else "Usuario inexistente", _auth_ip())
                 failures = int(st.session_state.get("vitae_auth_failures", 0) or 0) + 1
                 st.session_state["vitae_auth_failures"] = failures
                 if failures >= 5:
@@ -936,11 +956,99 @@ def render_vitae_login() -> None:
                     st.error("Usuario o contraseña incorrectos, o cuenta desactivada.")
 
 
+def _auth_ip() -> str:
+    try:
+        ip = getattr(st.context, "ip_address", None)
+        if ip:
+            return str(ip)
+        h = getattr(st.context, "headers", {}) or {}
+        return str(h.get("X-Forwarded-For", "") or "").split(",")[0].strip()
+    except Exception:
+        return ""
+
+
+def _auth_completar_ingreso(users: pd.DataFrame, idx: Any) -> None:
+    users.loc[idx, "ultimo_acceso"] = _auth_now()
+    users.loc[idx, "actualizado_en"] = users.loc[idx, "actualizado_en"] or _auth_now()
+    _auth_save_users(users)
+    _auth_set_session(users.loc[idx])
+    st.rerun()
+
+
+def _auth_render_segundo_paso(users: pd.DataFrame) -> None:
+    """Después de la contraseña: el código de 6 dígitos del celular (o uno de recuperación)."""
+    from vitae.core import seguridad as _seg
+
+    key = str(st.session_state.get("vitae_2fa_pendiente") or "")
+    match = users[users["usuario"] == key]
+    left, center, right = st.columns([1.15, 1.7, 1.15])
+    with center:
+        st.markdown("#### Verificación en dos pasos")
+        with st.form("vitae_2fa_form"):
+            cod = st.text_input("Código de la app del celular", max_chars=12, placeholder="123456",
+                                autocomplete="one-time-code")
+            ok = st.form_submit_button("Verificar", type="primary", use_container_width=True)
+        if st.button("Volver", key="vitae_2fa_volver"):
+            st.session_state.pop("vitae_2fa_pendiente", None)
+            st.rerun()
+        st.caption("¿Perdiste el celular? Escribí uno de tus códigos de recuperación.")
+    if not ok:
+        return
+    espera = _seg.BLOQUEOS.bloqueado(key)
+    if espera or match.empty:
+        st.error(f"Bloqueado por intentos fallidos. Probá de nuevo en {espera // 60 + 1} minutos." if espera
+                 else "Volvé a ingresar.")
+        st.session_state.pop("vitae_2fa_pendiente", None)
+        return
+    idx = match.index[0]
+    row = match.iloc[0]
+    if _seg.verificar(str(row.get("dos_pasos", "")), cod):
+        _seg.BLOQUEOS.ok(key)
+        _seg.registrar_acceso(key, "Ingreso", _auth_ip())
+        _auth_completar_ingreso(users, idx)
+        return
+    valido, quedan = _seg.usar_recuperacion(str(row.get("dos_pasos_codigos", "")), cod)
+    if valido:
+        users.loc[idx, "dos_pasos_codigos"] = quedan
+        _seg.BLOQUEOS.ok(key)
+        _seg.registrar_acceso(key, "Ingreso con código de recuperación", _auth_ip())
+        _auth_completar_ingreso(users, idx)
+        return
+    if _seg.BLOQUEOS.fallo(key):
+        _seg.registrar_acceso(key, "Bloqueado", _auth_ip())
+        st.session_state.pop("vitae_2fa_pendiente", None)
+    _seg.registrar_acceso(key, "Código incorrecto", _auth_ip())
+    st.error("Código incorrecto.")
+
+
+def _auth_minutos_sesion() -> int:
+    try:
+        from vitae.core.config import _secret
+
+        return max(int(float(str(_secret("SESION_MINUTOS", "") or 60))), 5)
+    except Exception:
+        return 60
+
+
 def _auth_require_login_and_permission(verificar_pantalla: bool = True) -> None:
     user = _auth_current_user()
     if not user:
         render_vitae_login()
         st.stop()
+    ahora_ = time.time()
+    ultima = float(st.session_state.get("vitae_ultima_actividad", 0) or 0)
+    if ultima and ahora_ - ultima > _auth_minutos_sesion() * 60:  # sin usar la app un rato: se cierra
+        try:
+            from vitae.core import seguridad as _seg
+
+            _seg.registrar_acceso(str(user.get("usuario", "")), "Sesión vencida", _auth_ip())
+        except Exception:
+            pass
+        _auth_logout()
+        st.session_state["vitae_sesion_vencida"] = True
+        render_vitae_login()
+        st.stop()
+    st.session_state["vitae_ultima_actividad"] = ahora_
 
     # Revalida que la cuenta siga activa. Así una desactivación hecha por el
     # administrador corta el acceso en el siguiente cambio de pantalla.
@@ -953,8 +1061,8 @@ def _auth_require_login_and_permission(verificar_pantalla: bool = True) -> None:
         st.stop()
 
     fresh = dict(current_match.iloc[0])
-    fresh.pop("password_hash", None)
-    fresh.pop("password_salt", None)
+    for k in _DATOS_SECRETOS_USUARIO:
+        fresh.pop(k, None)
     st.session_state["vitae_auth_user"] = fresh
     if not verificar_pantalla:
         return
@@ -996,6 +1104,8 @@ def _auth_render_session_bar() -> None:
         if c_out.button("Salir", icon=":material/logout:", key=f"vitae_logout_{current_module}", use_container_width=True):
             _auth_logout()
             st.rerun()
+        with st.popover("Seguridad de mi cuenta", icon=":material/shield_lock:", use_container_width=True):
+            _auth_render_mi_seguridad(current_module)
 
 
 def _auth_validate_new_password(password: str, usuario: str = "") -> str | None:
@@ -1327,16 +1437,184 @@ def _auth_render_companies_management() -> None:
     st.info("Para modificar el alcance de una persona, usá la pestaña Permisos o Usuarios.")
 
 
+def _auth_guardar_usuario(usuario: str, cambios: dict[str, str]) -> bool:
+    users = _auth_load_users(force=True)
+    idx = users.index[users["usuario"] == str(usuario).lower()]
+    if not len(idx):
+        return False
+    for c, v in cambios.items():
+        users.loc[idx[0], c] = v
+    users.loc[idx[0], "actualizado_en"] = _auth_now()
+    ok, _ = _auth_save_users(users)
+    return bool(ok)
+
+
+def _auth_render_mi_seguridad(k: str = "") -> None:
+    """Verificación en dos pasos de la cuenta propia (activar, códigos de recuperación, desactivar)."""
+    from vitae.core import seguridad as _seg
+
+    user = _auth_current_user() or {}
+    usuario = str(user.get("usuario", "")).lower()
+    users = _auth_load_users(force=True)
+    fila = users[users["usuario"] == usuario]
+    if fila.empty:
+        return
+    actual = str(fila.iloc[0].get("dos_pasos", "") or "").strip()
+    codigos_nuevos = st.session_state.pop("vitae_2fa_mostrar_codigos", None)
+    if codigos_nuevos:
+        st.success("Guardá estos códigos de recuperación (cada uno sirve una vez, si perdés el celular):")
+        st.code("\n".join(codigos_nuevos))
+    if not actual:
+        nuevo = st.session_state.get("vitae_2fa_nuevo")
+        if not nuevo:
+            if st.button("Activar verificación en dos pasos", type="primary", key=f"vitae_2fa_act_{k}"):
+                st.session_state["vitae_2fa_nuevo"] = _seg.nuevo_secreto()
+                st.rerun()
+            return
+        st.markdown("Escaneá el código con **Google Authenticator** (o Microsoft Authenticator):")
+        try:
+            svg = _seg.qr_svg(_seg.uri(usuario, nuevo))
+            import base64 as _b64
+
+            st.markdown(f'<img src="data:image/svg+xml;base64,{_b64.b64encode(svg.encode()).decode()}" width="190">',
+                        unsafe_allow_html=True)
+        except Exception:
+            pass
+        st.caption(f"O cargá la clave a mano: {_seg.secreto_agrupado(nuevo)}")
+        cod = st.text_input("Código que muestra la app", max_chars=6, key=f"vitae_2fa_cod_{k}")
+        c1, c2 = st.columns(2)
+        if c1.button("Confirmar", type="primary", key=f"vitae_2fa_ok_{k}"):
+            if _seg.verificar(nuevo, cod):
+                codigos, hashes = _seg.codigos_recuperacion()
+                if _auth_guardar_usuario(usuario, {"dos_pasos": nuevo, "dos_pasos_codigos": hashes}):
+                    st.session_state.pop("vitae_2fa_nuevo", None)
+                    st.session_state["vitae_2fa_mostrar_codigos"] = codigos
+                    _seg.registrar_acceso(usuario, "Activó dos pasos", _auth_ip())
+                    st.rerun()
+                st.error("No se pudo guardar. Probá de nuevo.")
+            else:
+                st.error("El código no coincide. Revisá que la hora del celular esté bien.")
+        if c2.button("Cancelar", key=f"vitae_2fa_cancel_{k}"):
+            st.session_state.pop("vitae_2fa_nuevo", None)
+            st.rerun()
+        return
+    quedan = _seg.quedan_codigos(str(fila.iloc[0].get("dos_pasos_codigos", "")))
+    st.markdown(f"✅ Verificación en dos pasos **activa** · {quedan} códigos de recuperación sin usar")
+    cod = st.text_input("Código actual de la app", max_chars=6, key=f"vitae_2fa_act_cod_{k}")
+    c1, c2 = st.columns(2)
+    if c1.button("Códigos nuevos", key=f"vitae_2fa_rec_{k}"):
+        if _seg.verificar(actual, cod):
+            codigos, hashes = _seg.codigos_recuperacion()
+            if _auth_guardar_usuario(usuario, {"dos_pasos_codigos": hashes}):
+                st.session_state["vitae_2fa_mostrar_codigos"] = codigos
+                st.rerun()
+        else:
+            st.error("Código incorrecto.")
+    if c2.button("Desactivar", key=f"vitae_2fa_off_{k}"):
+        if _seg.verificar(actual, cod):
+            if _auth_guardar_usuario(usuario, {"dos_pasos": "", "dos_pasos_codigos": ""}):
+                _seg.registrar_acceso(usuario, "Desactivó dos pasos", _auth_ip())
+                st.rerun()
+        else:
+            st.error("Código incorrecto.")
+
+
 def _auth_render_security_status() -> None:
+    from vitae.core import seguridad as _seg
+
     users = _auth_load_users(force=True)
     st.markdown("### Seguridad del sistema")
-    a, b, c = st.columns(3)
-    a.metric("Cuentas activas", int(users["activo"].apply(_auth_bool).sum()) if not users.empty else 0)
-    b.metric("Hash de contraseñas", "PBKDF2-SHA256")
-    b.caption("240.000 iteraciones + salt individual")
-    c.metric("Bloqueo de acceso", "5 intentos")
-    c.caption("30 segundos por sesión")
-    st.success("Las contraseñas nunca se muestran ni se almacenan en texto plano.")
+    try:
+        accesos = get_df(_seg.TABLA_ACCESOS)
+    except Exception:
+        accesos = pd.DataFrame()
+    r = _seg.resumen_accesos(accesos)
+    activos = users[users["activo"].apply(_auth_bool)] if not users.empty else users
+    con2 = int((activos["dos_pasos"].astype(str).str.strip() != "").sum()) if not activos.empty else 0
+    admins = activos[activos["rol"].astype(str).str.lower() == "administrador"] if not activos.empty else activos
+    admins_sin = int((admins["dos_pasos"].astype(str).str.strip() == "").sum()) if not admins.empty else 0
+    a, b, c, d = st.columns(4)
+    a.metric("Cuentas activas", len(activos))
+    b.metric("Con verificación en dos pasos", f"{con2} de {len(activos)}",
+             f"{admins_sin} administrador(es) sin activar" if admins_sin else "administradores protegidos",
+             delta_color="inverse" if admins_sin else "normal")
+    c.metric("Ingresos (7 días)", r["ingresos"])
+    d.metric("Intentos fallidos (7 días)", r["fallidos"], f"{r['bloqueos']} bloqueos" if r["bloqueos"] else None,
+             delta_color="inverse")
+    st.caption(f"Contraseñas con PBKDF2-SHA256 y salt individual · 5 intentos fallidos bloquean el usuario 15 minutos "
+               f"· la sesión se cierra tras {_auth_minutos_sesion()} minutos sin uso.")
+    if not activos.empty:
+        st.dataframe(pd.DataFrame({
+            "Usuario": activos["usuario"], "Rol": activos["rol"],
+            "Dos pasos": activos["dos_pasos"].astype(str).str.strip().map(lambda v: "✓" if v else "—"),
+            "Último acceso": activos["ultimo_acceso"]}), hide_index=True, use_container_width=True)
+    if len(r["por_usuario"]):
+        with st.expander("Intentos fallidos por usuario (7 días)"):
+            st.dataframe(r["por_usuario"], hide_index=True, use_container_width=True)
+    if isinstance(accesos, pd.DataFrame) and not accesos.empty:
+        with st.expander("Últimos accesos"):
+            st.dataframe(accesos.iloc[::-1].head(200), hide_index=True, use_container_width=True)
+    if not _permisos_fn.es_superusuario(_auth_current_user()):
+        return
+    con_2p = activos[activos["dos_pasos"].astype(str).str.strip() != ""] if not activos.empty else activos
+    if len(con_2p):
+        with st.expander("Quitar la verificación en dos pasos a un usuario (perdió el celular)"):
+            u = st.selectbox("Usuario", list(con_2p["usuario"]), key="cfg_2fa_reset_u")
+            if st.button("Quitar", key="cfg_2fa_reset"):
+                if _auth_guardar_usuario(u, {"dos_pasos": "", "dos_pasos_codigos": ""}):
+                    _seg.registrar_acceso(u, f"Dos pasos quitado por {(_auth_current_user() or {}).get('usuario', '')}",
+                                          _auth_ip())
+                    st.success(f"Listo: {u} entra sólo con su contraseña hasta que lo vuelva a activar.")
+    st.markdown("### Respaldo")
+    carpeta = _respaldo_carpeta()
+    if carpeta:
+        try:
+            from vitae.core import drive as _dr
+
+            archivos = sorted(_dr.listar(carpeta, _seg.PREFIJO_RESPALDO), key=lambda f: f["name"], reverse=True)
+            st.caption(f"Respaldo automático diario activo · {len(archivos)} copias guardadas"
+                       + (f" · la última: {archivos[0]['name']}" if archivos else ""))
+        except Exception as exc:
+            st.warning(f"Respaldo automático: {exc}")
+    else:
+        st.caption("Respaldo automático diario: falta la carpeta (secreto RESPALDO_CARPETA, en una unidad compartida "
+                   "con la cuenta de servicio). Google Sheets además guarda el historial de versiones de la planilla.")
+    if st.button("Preparar respaldo completo (Excel)", icon=":material/backup:", key="cfg_respaldo"):
+        with st.spinner("Copiando la planilla entera…"):
+            try:
+                st.session_state["cfg_respaldo_bytes"] = _seg.exportar_planilla()
+            except Exception as exc:
+                st.error(f"No se pudo preparar el respaldo ({type(exc).__name__}).")
+    datos = st.session_state.get("cfg_respaldo_bytes")
+    if datos:
+        from datetime import datetime as _dtm
+
+        st.download_button("Descargar respaldo", data=datos, file_name=_seg.nombre_respaldo(_dtm.now()),
+                           mime=_seg.XLSX, icon=":material/download:", key="cfg_respaldo_dl", on_click="ignore")
+
+
+def _respaldo_carpeta() -> str:
+    try:
+        from vitae.core.config import _secret
+
+        return str(_secret("RESPALDO_CARPETA", "") or "").strip()
+    except Exception:
+        return ""
+
+
+def respaldo_automatico() -> None:
+    """Una vez por día (en otro hilo, no demora la pantalla): la planilla entera en la carpeta de respaldo."""
+    if st.session_state.get("_respaldo_revisado"):
+        return
+    st.session_state["_respaldo_revisado"] = True
+    try:
+        from vitae.core import seguridad as _seg
+        from vitae.core.config import _secret
+
+        dias = int(float(str(_secret("RESPALDO_DIAS", "") or 30)))
+        _seg.respaldo_en_segundo_plano(_respaldo_carpeta(), dias)
+    except Exception as exc:  # pragma: no cover
+        print(f"[respaldo] {type(exc).__name__}: {exc}")
 
 
 # =========================================================
