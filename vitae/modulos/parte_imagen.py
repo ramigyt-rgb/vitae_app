@@ -150,22 +150,20 @@ def imagen(dia: Any, filas: list[dict[str, str]], *, logo: Any = None, varias_sa
     img = Image.new("RGB", (ANCHO, alto_total), "white")
     d = ImageDraw.Draw(img)
 
-    # Encabezado
-    d.rectangle([0, 0, ANCHO, alto_cab - 30], fill=BORDO)
+    # Encabezado: fondo blanco con el logo tal cual (sin recuadro) y una franja bordó abajo
     if logo is not None:
         try:
             lg = Image.open(str(logo)).convert("RGBA")
-            h = 92
+            h = 104
             lg = lg.resize((int(lg.width * h / lg.height), h))
-            caja = Image.new("RGBA", (lg.width + 28, h + 20), (255, 255, 255, 255))
-            caja.paste(lg, (14, 10), lg)
-            img.paste(caja.convert("RGB"), (ANCHO - m - caja.width, 40))
+            img.paste(lg, (ANCHO - m - lg.width, 34), lg)
         except Exception:
             pass
-    d.text((m, 34), "PARTE QUIRÚRGICO", font=f_tit, fill="white")
-    d.text((m, 92), titulo_dia(dia), font=f_fecha, fill="white")
+    d.text((m, 30), "PARTE QUIRÚRGICO", font=f_tit, fill=BORDO)
+    d.text((m, 88), titulo_dia(dia), font=f_fecha, fill=TINTA)
     n = len(filas)
-    d.text((m, 138), f"{n} paciente{'s' if n != 1 else ''}", font=f_sub, fill="#F3D9E4")
+    d.text((m, 134), f"{n} paciente{'s' if n != 1 else ''}", font=f_sub, fill=GRIS)
+    d.rectangle([0, alto_cab - 42, ANCHO, alto_cab - 34], fill=BORDO)
 
     y = alto_cab
     if not filas:
