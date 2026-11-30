@@ -7252,6 +7252,9 @@ def render_agenda_quirofano_ultra_pro(
         "medico": ["medico", "medico_responsable", "profesional", "cirujano"],
         "estado": ["estado", "estado_agenda", "situacion"],
         "anestesista": ["anestesista", "anestesiologo", "anestesia"],
+        "tipo_anestesia": ["tipo_anestesia", "tipo_de_anestesia", "anestesia_tipo"],
+        "instrumentador": ["instrumentador", "instrumentadora", "requiere_instrumentador"],
+        "circular": ["circular", "requiere_circular"],
         "obra_social": ["obra_social", "obra_social_prepaga", "cobertura", "financiador"],
         "numero_afiliado": ["numero_afiliado", "n_afiliado", "nro_afiliado", "numero_de_afiliado"],
         "autorizacion": ["autorizacion", "n_autorizacion", "numero_autorizacion", "autorizado"],
@@ -7439,6 +7442,11 @@ def render_agenda_quirofano_ultra_pro(
     work["procedimiento"] = work["procedimiento"].map(_clean)
     work["medico"] = work["medico"].map(_clean)
     work["anestesista"] = work["anestesista"].map(_clean)
+    from vitae.modulos import parte_imagen as _pi
+
+    work["tipo_anestesia"] = work["tipo_anestesia"].map(_pi.anestesia)
+    work["instrumentador"] = work["instrumentador"].map(_pi.si_no)
+    work["circular"] = work["circular"].map(_pi.si_no)
     work["sala"] = work["sala"].map(_clean)
     work["obra_social"] = work["obra_social"].map(_clean)
     work["numero_afiliado"] = work["numero_afiliado"].map(_clean)
@@ -7626,6 +7634,8 @@ def render_agenda_quirofano_ultra_pro(
             meta.append(_html_text(row["medico"]))
         if row["anestesista"]:
             meta.append("Anest. " + _html_text(row["anestesista"]))
+        meta.append("Anestesia " + (_html_text(row["tipo_anestesia"]) or "sin dato") + " · Instrum. "
+                    + _html_text(row["instrumentador"]) + " · Circular " + _html_text(row["circular"]))
         if row["obra_social"]:
             meta.append(_html_text(row["obra_social"]))
         if row["telefono"]:
@@ -7703,6 +7713,8 @@ def render_agenda_quirofano_ultra_pro(
                     partes.append(r["medico"])
                 if r["anestesista"]:
                     partes.append("Anest. " + r["anestesista"])
+                partes.append(f"Anestesia {r['tipo_anestesia'] or '–'} · Instrum. {r['instrumentador']} · "
+                              f"Circular {r['circular']}")
                 if r["obra_social"]:
                     partes.append(r["obra_social"])
                 partes.append(r["estado"])
@@ -7737,6 +7749,25 @@ def render_agenda_quirofano_ultra_pro(
     # PARTE DEL DÍA
     # =====================================================
     if section == "Parte del día":
+        def _imagen_parte(dia_img: pd.Timestamp) -> tuple[bytes, int]:
+            """El parte en imagen para el grupo de WhatsApp (sólo programados y confirmados)."""
+            from vitae.core.config import LOGO_PATH as _logo
+
+            filas_img = _pi.filas_parte(work[work["_fecha"].dt.normalize().eq(dia_img)])
+            salas_img = {f["sala"] for f in filas_img if f["sala"]}
+            return _pi.imagen(dia_img, filas_img, logo=_logo if _logo.exists() else None,
+                              varias_salas=len(salas_img) > 1), len(filas_img)
+
+        try:
+            img_manana, n_manana = _imagen_parte(tomorrow)
+            st.download_button(
+                f"Parte de mañana en imagen · {DIAS[tomorrow.weekday()]} {tomorrow.strftime('%d/%m')} · "
+                f"{n_manana} paciente{'s' if n_manana != 1 else ''}",
+                data=img_manana, file_name=f"parte_quirurgico_{tomorrow.strftime('%Y%m%d')}.png", mime="image/png",
+                type="primary", icon=":material/image:", use_container_width=True, key="qx_parte_img_manana",
+                on_click="ignore")
+        except Exception as exc:  # la imagen nunca frena la Agenda
+            st.caption(f"No pude armar la imagen del parte ({type(exc).__name__}).")
         clave_dia = "qx_parte_fecha"
         if clave_dia not in st.session_state:
             st.session_state[clave_dia] = today.date()
@@ -7781,6 +7812,13 @@ def render_agenda_quirofano_ultra_pro(
 
             st.divider()
             with st.expander("Compartir el parte (WhatsApp, mail)", icon=":material/share:", expanded=False):
+                try:
+                    img_dia, _n_dia = _imagen_parte(dia)
+                    st.download_button("Descargar el parte de este día (imagen)", data=img_dia, icon=":material/image:",
+                                       file_name=f"parte_quirurgico_{dia.strftime('%Y%m%d')}.png", mime="image/png",
+                                       use_container_width=True, key="qx_parte_img_dia", on_click="ignore")
+                except Exception:
+                    pass
                 texto = _texto_parte(dia, day_df)
                 st.caption("Tocá el ícono de copiar arriba a la derecha del recuadro y pegalo en WhatsApp.")
                 st.code(texto, language=None)
@@ -7842,6 +7880,11 @@ def render_agenda_quirofano_ultra_pro(
             with c2:
                 new_doctor = _elegir("Médico", "medico", "qx_n_medico", obligatorio=True)
                 new_insurance = _elegir("Obra social / cobertura", "obra_social", "qx_n_os")
+            e1, e2, e3 = st.columns(3)
+            new_tipo_anest = e1.selectbox("Anestesia", _pi.ANESTESIAS, index=None, placeholder="Elegí",
+                                          key="qx_n_tipo_anest", help="– = sin anestesista")
+            new_instr = e2.selectbox("Instrumentador", _pi.SI_NO, index=None, placeholder="Elegí", key="qx_n_instr")
+            new_circ = e3.selectbox("Circular", _pi.SI_NO, index=None, placeholder="Elegí", key="qx_n_circ")
             new_phone = st.text_input("Teléfono / WhatsApp", key="qx_n_tel")
             with st.expander("Más datos (afiliado, autorización, checklist, notas)", expanded=False):
                 d1, d2 = st.columns(2)
@@ -7890,6 +7933,9 @@ def render_agenda_quirofano_ultra_pro(
                     "medico": new_doctor,
                     "estado": new_state,
                     "anestesista": new_anesth,
+                    "tipo_anestesia": new_tipo_anest or "",
+                    "instrumentador": new_instr or "",
+                    "circular": new_circ or "",
                     "obra_social": new_insurance,
                     "numero_afiliado": new_member.strip(),
                     "autorizacion": new_auth.strip(),
@@ -8011,6 +8057,9 @@ def render_agenda_quirofano_ultra_pro(
                 "Procedimiento": edit_src["procedimiento"],
                 "Médico": edit_src["medico"],
                 "Anestesista": edit_src["anestesista"],
+                "Anestesia": edit_src["tipo_anestesia"].where(edit_src["tipo_anestesia"] != "", None),
+                "Instrumentador": edit_src["instrumentador"].where(edit_src["instrumentador"] != "–", None),
+                "Circular": edit_src["circular"].where(edit_src["circular"] != "–", None),
                 "Estado": edit_src["estado"],
                 "Prioridad": edit_src["prioridad"],
                 "Cobertura": edit_src["obra_social"],
@@ -8024,6 +8073,9 @@ def render_agenda_quirofano_ultra_pro(
                     "_row_pos": None,
                     "Estado": st.column_config.SelectboxColumn("Estado", options=ESTADOS),
                     "Prioridad": st.column_config.SelectboxColumn("Prioridad", options=PRIORIDADES),
+                    "Anestesia": st.column_config.SelectboxColumn("Anestesia", options=_pi.ANESTESIAS),
+                    "Instrumentador": st.column_config.SelectboxColumn("Instrumentador", options=_pi.SI_NO),
+                    "Circular": st.column_config.SelectboxColumn("Circular", options=_pi.SI_NO),
                 },
                 key="qx_bulk_editor", height=min(650, 95 + 35 * max(len(editor), 5)),
             )
@@ -8031,13 +8083,14 @@ def render_agenda_quirofano_ultra_pro(
                 map_display = {
                     "Paciente": "paciente", "Fecha": "fecha", "Inicio": "hora_inicio", "Fin": "hora_fin",
                     "Quirófano": "sala", "Procedimiento": "procedimiento", "Médico": "medico",
-                    "Anestesista": "anestesista", "Estado": "estado", "Prioridad": "prioridad",
+                    "Anestesista": "anestesista", "Anestesia": "tipo_anestesia", "Instrumentador": "instrumentador",
+                    "Circular": "circular", "Estado": "estado", "Prioridad": "prioridad",
                     "Cobertura": "obra_social", "Autorización": "autorizacion", "Confirmado": "confirmado",
                     "Observaciones": "observaciones",
                 }
                 cambiadas = 0
                 for (_, nueva), (_, vieja) in zip(edited.iterrows(), editor.iterrows()):
-                    if all(str(nueva[c]) == str(vieja[c]) for c in map_display):
+                    if all(_clean(nueva[c]) == _clean(vieja[c]) for c in map_display):
                         continue  # solo se escriben las filas que cambiaron
                     row_pos = int(nueva["_row_pos"])
                     for display_col, field in map_display.items():
