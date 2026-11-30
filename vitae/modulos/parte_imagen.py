@@ -222,3 +222,60 @@ def imagen(dia: Any, filas: list[dict[str, str]], *, logo: Any = None, varias_sa
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)
     return buf.getvalue()
+
+
+def html_compartir(png: bytes, nombre: str, etiqueta: str, *, titulo: str = "Parte quirúrgico") -> str:
+    """Botones «Enviar por WhatsApp» (menú de compartir del celular) y «Descargar» con la imagen adentro.
+
+    La imagen viaja dentro de la página (base64) y no por la descarga de Streamlit: en el iPhone esa descarga pedía
+    el archivo después y el servidor contestaba «Internal server error» (llegaba un .png.txt de 22 bytes).
+    El botón de compartir sólo aparece si el navegador puede compartir archivos (iPhone, Android); si no, queda
+    «Descargar».
+    """
+    import base64
+    import html as _h
+    import json
+
+    datos = base64.b64encode(png).decode("ascii")
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+*{{box-sizing:border-box}}body{{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}}
+.fila{{display:flex;gap:8px}}
+button{{flex:1;display:flex;align-items:center;justify-content:center;gap:8px;min-height:46px;border-radius:10px;
+font-size:15px;font-weight:600;cursor:pointer;padding:8px 12px;line-height:1.2}}
+#compartir{{background:{BORDO};color:#fff;border:1px solid {BORDO};display:none}}
+#descargar{{background:#fff;color:{BORDO};border:1px solid {BORDO}}}
+.solo #descargar{{background:{BORDO};color:#fff}}
+</style></head><body class="solo"><div class="fila">
+<button id="compartir" type="button">&#128228; {_h.escape(etiqueta)}</button>
+<button id="descargar" type="button">&#11015; {_h.escape(etiqueta)}</button></div>
+<script>
+const NOMBRE = {json.dumps(nombre)};
+const TITULO = {json.dumps(titulo)};
+const B64 = "{datos}";
+function hacerBlob() {{
+  const bin = atob(B64); const u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return new Blob([u], {{type: "image/png"}});
+}}
+function descargar() {{
+  const url = URL.createObjectURL(hacerBlob());
+  const a = document.createElement("a"); a.href = url; a.download = NOMBRE;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}}
+let archivo = null;
+try {{ archivo = new File([hacerBlob()], NOMBRE, {{type: "image/png"}}); }} catch (e) {{}}
+const bc = document.getElementById("compartir");
+const bd = document.getElementById("descargar");
+try {{
+  if (archivo && navigator.canShare && navigator.canShare({{files: [archivo]}})) {{
+    bc.style.display = "flex"; document.body.classList.remove("solo"); bd.textContent = "\\u2B07";
+    bd.style.flex = "0 0 56px";
+  }}
+}} catch (e) {{}}
+bc.addEventListener("click", async () => {{
+  try {{ await navigator.share({{files: [archivo], title: TITULO}}); }}
+  catch (e) {{ if (!e || e.name !== "AbortError") descargar(); }}
+}});
+bd.addEventListener("click", descargar);
+</script></body></html>"""

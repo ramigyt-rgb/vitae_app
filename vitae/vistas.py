@@ -7758,14 +7758,27 @@ def render_agenda_quirofano_ultra_pro(
             return _pi.imagen(dia_img, filas_img, logo=_logo if _logo.exists() else None,
                               varias_salas=len(salas_img) > 1), len(filas_img)
 
+        def _compartir_parte(dia_img: pd.Timestamp, etiqueta: str, png: bytes, *, en_expander: bool = False) -> None:
+            """Compartir / descargar con la imagen dentro de la página (en el iPhone la descarga de Streamlit
+            devolvía «Internal server error»)."""
+            import base64 as _b64
+            import streamlit.components.v1 as _components
+
+            _components.html(_pi.html_compartir(png, f"parte_quirurgico_{dia_img.strftime('%Y%m%d')}.png", etiqueta,
+                                                titulo=f"Parte quirúrgico {dia_img.strftime('%d/%m/%Y')}"),
+                             height=64)
+            img_html = (f'<img src="data:image/png;base64,{_b64.b64encode(png).decode()}" '
+                        f'style="width:100%;max-width:540px;border-radius:10px;border:1px solid #E8E1E4">')
+            if en_expander:  # Streamlit no deja un expander dentro de otro
+                st.markdown(img_html, unsafe_allow_html=True)
+            else:
+                with st.expander("Ver imagen", icon=":material/image:", expanded=False):
+                    st.markdown(img_html, unsafe_allow_html=True)
+
         try:
             img_manana, n_manana = _imagen_parte(tomorrow)
-            st.download_button(
-                f"Parte de mañana en imagen · {DIAS[tomorrow.weekday()]} {tomorrow.strftime('%d/%m')} · "
-                f"{n_manana} paciente{'s' if n_manana != 1 else ''}",
-                data=img_manana, file_name=f"parte_quirurgico_{tomorrow.strftime('%Y%m%d')}.png", mime="image/png",
-                type="primary", icon=":material/image:", use_container_width=True, key="qx_parte_img_manana",
-                on_click="ignore")
+            _compartir_parte(tomorrow, f"Parte de mañana · {DIAS[tomorrow.weekday()]} {tomorrow.strftime('%d/%m')} · "
+                                       f"{n_manana} paciente{'s' if n_manana != 1 else ''}", img_manana)
         except Exception as exc:  # la imagen nunca frena la Agenda
             st.caption(f"No pude armar la imagen del parte ({type(exc).__name__}).")
         clave_dia = "qx_parte_fecha"
@@ -7814,9 +7827,7 @@ def render_agenda_quirofano_ultra_pro(
             with st.expander("Compartir el parte (WhatsApp, mail)", icon=":material/share:", expanded=False):
                 try:
                     img_dia, _n_dia = _imagen_parte(dia)
-                    st.download_button("Descargar el parte de este día (imagen)", data=img_dia, icon=":material/image:",
-                                       file_name=f"parte_quirurgico_{dia.strftime('%Y%m%d')}.png", mime="image/png",
-                                       use_container_width=True, key="qx_parte_img_dia", on_click="ignore")
+                    _compartir_parte(dia, f"Parte del {dia.strftime('%d/%m')} en imagen", img_dia, en_expander=True)
                 except Exception:
                     pass
                 texto = _texto_parte(dia, day_df)
