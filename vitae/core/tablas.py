@@ -369,6 +369,25 @@ MODULES: Dict[str, Dict[str, Any]] = {
             ("observaciones", "textarea", False),
         ],
     },
+    "Inversiones": {
+        "table": "inversiones",
+        "empresa": "VITAE",
+        "tipo": "inversion",
+        "descripcion": "Inversores en la empresa (y prospectos). El cronograma está en inversiones_movimientos: "
+                       "aportes de capital, intereses mensuales (pagado true/false) y devolución de capital al final "
+                       "del plazo. Moneda por inversor: no sumar dólares con pesos.",
+        "fields": [
+            ("nombre", "text", True),
+            ("estado", "select", True, ["Activo", "Prospecto", "Sin respuesta", "Descartado", "Finalizado"]),
+            ("moneda", "select", True, ["USD", "ARS"]),
+            ("tasa_mensual", "number", False),
+            ("plazo_meses", "number", False),
+            ("fecha_inicio", "date", False),
+            ("contacto", "text", False),
+            ("monto_potencial", "money", False),
+            ("observaciones", "textarea", False),
+        ],
+    },
     "Tareas Pendientes": {
         "table": "tareas_pendientes",
         "empresa": "VITAE",

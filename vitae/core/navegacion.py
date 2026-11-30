@@ -36,6 +36,9 @@ GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
         ("Gastos comunes", ":material/shopping_cart:"),
         ("Vencimientos", ":material/event_upcoming:"),
     ]),
+    ("Inversiones", [
+        ("Inversiones", ":material/trending_up:"),
+    ]),
     ("Operación clínica", [
         ("Agenda Quirófano", ":material/calendar_month:"),
         ("Farmacia", ":material/medication:"),

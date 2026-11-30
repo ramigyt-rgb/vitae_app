@@ -162,12 +162,12 @@ def normalizar(raw: pd.DataFrame | None) -> pd.DataFrame:
 
 def preparar(raw: pd.DataFrame | None) -> pd.DataFrame:
     x = normalizar(raw)
-    x["_fecha"] = x["fecha"].map(fecha)
-    x["_mes"] = [str(f.to_period("M")) if pd.notna(f) else "" for f in x["_fecha"]]
-    x["_importe"] = x["importe"].map(numero).abs()
-    x["_cotizacion"] = x["cotizacion"].map(numero)
-    x["_historico"] = x["historico"].map(_si)
-    x["_activo"] = x["estado"] != ANULADO
+    x["_fecha"] = pd.to_datetime(x["fecha"].map(fecha), errors="coerce")
+    x["_mes"] = pd.Series([str(f.to_period("M")) if pd.notna(f) else "" for f in x["_fecha"]], index=x.index, dtype=object)
+    x["_importe"] = x["importe"].map(numero).abs().astype(float)
+    x["_cotizacion"] = x["cotizacion"].map(numero).astype(float)
+    x["_historico"] = x["historico"].map(_si).astype(bool)
+    x["_activo"] = (x["estado"] != ANULADO).astype(bool)
     x["_ingreso"] = x["_importe"].where((x["tipo"] == INGRESO) & x["_activo"], 0.0)
     x["_egreso"] = x["_importe"].where(x["tipo"].isin([EGRESO, RENDICION]) & x["_activo"], 0.0)
     x["_en_pesos"] = x["_importe"].where(x["moneda"] != "USD", x["_importe"] * x["_cotizacion"])

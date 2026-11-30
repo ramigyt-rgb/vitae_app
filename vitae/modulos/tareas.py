@@ -153,10 +153,10 @@ def normalizar(raw: pd.DataFrame | None) -> pd.DataFrame:
 def preparar(raw: pd.DataFrame | None, hoy: date | None = None) -> pd.DataFrame:
     x = normalizar(raw)
     h = pd.Timestamp(hoy or date.today())
-    x["_fecha"] = x["fecha"].map(fecha)
-    x["_limite"] = x["fecha_limite"].map(fecha)
-    x["_abierta"] = x["estado"].isin(ABIERTOS)
-    x["_vencida"] = x["_abierta"] & x["_limite"].notna() & (x["_limite"] < h)
+    x["_fecha"] = pd.to_datetime(x["fecha"].map(fecha), errors="coerce")
+    x["_limite"] = pd.to_datetime(x["fecha_limite"].map(fecha), errors="coerce")
+    x["_abierta"] = x["estado"].isin(ABIERTOS).astype(bool)
+    x["_vencida"] = (x["_abierta"] & x["_limite"].notna() & (x["_limite"] < h)).astype(bool)
     x["_orden"] = range(len(x))
     return x
 
