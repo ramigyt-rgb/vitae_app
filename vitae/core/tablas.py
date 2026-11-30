@@ -373,16 +373,17 @@ MODULES: Dict[str, Dict[str, Any]] = {
         "table": "tareas_pendientes",
         "empresa": "VITAE",
         "tipo": "tarea",
-        "descripcion": "Seguimiento de tareas administrativas y operativas.",
+        "descripcion": "Tareas de Vitae como la planilla TAREAS PENDIENTES: fecha, tarea, prioridad (ALTA, MEDIA, "
+                       "BAJA), estado (PENDIENTE, INCOMPLETO = abiertas; COMPLETO = hecha) y observaciones; "
+                       "opcionales responsable y fecha_limite (vencida si está abierta y ya pasó).",
         "fields": [
-            ("fecha", "date", True),
-            ("empresa", "select", True, ["VMR", "VM", "VITAE"]),
+            ("fecha", "date", False),
             ("tarea", "text", True),
-            ("responsable", "text", False),
-            ("prioridad", "select", True, ["Alta", "Media", "Baja"]),
-            ("vencimiento", "date", False),
-            ("estado", "select", True, ["Pendiente", "En proceso", "Finalizada", "Cancelada"]),
+            ("prioridad", "select", True, ["ALTA", "MEDIA", "BAJA"]),
+            ("estado", "select", True, ["PENDIENTE", "INCOMPLETO", "COMPLETO"]),
             ("observaciones", "textarea", False),
+            ("responsable", "text", False),
+            ("fecha_limite", "date", False),
         ],
     },
     "Deuda total": {

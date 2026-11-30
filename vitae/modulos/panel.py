@@ -294,15 +294,18 @@ def formularios(df: pd.DataFrame | None, mes: str) -> dict[str, Any]:
 
 
 def tareas(df: pd.DataFrame | None, hoy: pd.Timestamp) -> dict[str, Any]:
+    """Mismo cálculo que el módulo Tareas Pendientes (PENDIENTE / INCOMPLETO = abiertas)."""
+    from vitae.modulos import tareas as tp
+
     if _vacio(df):
         return {"hay": False}
-    estado = _txt(df, "estado").map(_sin_acentos)
-    abierta = ~estado.isin({"finalizada", "finalizado", "cancelada", "cancelado", "realizada", "realizado", "cerrada"})
-    v = _fecha(df, "vencimiento", "fecha_limite")
-    alta = _txt(df, "prioridad").map(_sin_acentos).isin({"alta", "urgente"})
-    return {"hay": True, "abiertas": int(abierta.sum()), "vencidas": int((abierta & v.notna() & v.lt(hoy)).sum()),
-            "prox_7": int((abierta & v.between(hoy, hoy + pd.Timedelta(days=7))).sum()),
-            "alta": int((abierta & alta).sum())}
+    x = tp.preparar(df, hoy.date())
+    if x.empty:
+        return {"hay": False}
+    r = tp.resumen(x, hoy.date())
+    prox = x["_abierta"] & x["_limite"].between(hoy, hoy + pd.Timedelta(days=7))
+    return {"hay": True, "abiertas": r["abiertas"], "vencidas": r["vencidas"], "prox_7": int(prox.sum()),
+            "alta": r["alta"]}
 
 
 def vencimientos(df: pd.DataFrame | None, hoy: pd.Timestamp) -> dict[str, Any]:
@@ -754,9 +757,6 @@ def render_panel(
         st.download_button("Descargar resumen", data=excel_resumen(m), file_name=f"panel_general_{mes}.xlsx",
                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                            icon=":material/download:", use_container_width=True, key="pg_xls")
-    st.caption(f"Cajas y bancos: saldo de la planilla de {nombre_mes(mes).lower()} (igual que en cada módulo) · "
-               f"deudas al {hoy:%d/%m/%Y}" if mes == actual else
-               f"Cajas al cierre de {nombre_mes(mes).lower()} · deudas al {hoy:%d/%m/%Y}")
 
     d = m["disponible"]
     fv, fm = m["fact"].get("VMR", {}), m["fact"].get("VM", {})
