@@ -1,4 +1,4 @@
-"""Facturación Médicos: la facturación que Ramiro le hace a cada profesional (CMS, facturación propia, OSDE, OSPE).
+"""Facturación Médicos: la facturación que Ramiro le hace a cada profesional (CMS, facturación propia, OSDE, OSPE, Swiss Medical).
 
 - Sólo lo ve el usuario ``rchar`` (vitae/vistas.py → render_facturacion_medicos_pagina).
 - Información del profesional, aparte de Vitae: sus pestañas (``fm_*``) no forman parte de los módulos de Vitae,
@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 import time
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from io import BytesIO
 from typing import Any, Callable
 
@@ -28,8 +28,35 @@ TABLA_ADJUNTOS = "fm_adjuntos"  # índice de archivos (PDF de facturas, escaneos
 TABLA_DATOS = "fm_adjuntos_datos"  # los archivos, partidos en celdas (vitae/core/archivos.py)
 TABLAS = (TABLA_FACTURAS, TABLA_PAGOS, TABLA_PROFESIONALES, TABLA_ARCA, TABLA_ADJUNTOS)
 
-CANALES = ["CMS", "Facturación propia", "OSDE", "OSPE"]
-ESTADOS = ["Pendiente de cobro", "Cobrada", "Anulada"]
+CANALES = ["CMS", "Facturación propia", "OSDE", "OSPE", "Swiss Medical"]
+ESTADOS = ["Pendiente de cobro", "Cobrada", "Reclamar", "Anulada"]
+SWISS = "Swiss Medical"
+SWISS_PROFESIONAL = "Dr. Adrián Char"  # Swiss Medical sólo va con la facturación del Dr. Char (la carga Ramiro)
+SWISS_DIAS = 60  # Swiss paga a los 60 días, el primer día hábil del mes
+ATRASO_DIAS = 61  # OSPE / OSDE / Swiss: atrasada desde los 61 días sin cobrar
+
+
+def primer_habil(anio: int, mes: int) -> date:
+    """Primer día hábil del mes (sin sábados, domingos, 1/1 ni 1/5)."""
+    d = date(anio, mes, 1)
+    while d.weekday() >= 5 or (d.month, d.day) in {(1, 1), (5, 1)}:
+        d += timedelta(days=1)
+    return d
+
+
+def pago_swiss(fecha: Any) -> pd.Timestamp:
+    """Cuándo paga Swiss una factura: a los 60 días, el primer día hábil del mes (si los 60 días caen justo el
+    día 1, ese mes; si no, el mes siguiente). Factura 10/09 → 09/11 → 01/12."""
+    f = pd.to_datetime(fecha, errors="coerce")
+    if pd.isna(f):
+        return pd.NaT
+    t = (f + pd.Timedelta(days=SWISS_DIAS)).date()
+    if t.day == 1 and t == primer_habil(t.year, t.month):
+        return pd.Timestamp(t)
+    a, m = (t.year + 1, 1) if t.month == 12 else (t.year, t.month + 1)
+    if t.day == 1:  # el 1 no era hábil: el primer hábil de ese mismo mes
+        a, m = t.year, t.month
+    return pd.Timestamp(primer_habil(a, m))
 MEDIOS = ["Transferencia", "Efectivo", "Cheque", "Otro"]
 PORCENTAJE_DEFECTO = 5.0
 PROFESIONALES_INICIALES = ["Dr. Adrián Char", "Dra. Graciela Soler"]
@@ -175,9 +202,12 @@ def porcentaje_de(prof: pd.DataFrame, nombre: str) -> float:
 # ---------------------------------------------------------------------------
 # Cálculos
 # ---------------------------------------------------------------------------
-def preparar_facturas(df: pd.DataFrame | None, prof: pd.DataFrame | None = None) -> pd.DataFrame:
+def preparar_facturas(df: pd.DataFrame | None, prof: pd.DataFrame | None = None, hoy: date | None = None) -> pd.DataFrame:
     """Con ``prof``, las facturas anteriores a la fecha desde la que corre el % del profesional no generan
-    honorarios (el % guardado en cada factura se respeta del resto)."""
+    honorarios (el % guardado en cada factura se respeta del resto).
+
+    Swiss Medical paga siempre en fecha (``pago_swiss``): pendiente con la fecha de pago ya pasada = cobrada
+    (``_cobro_auto``). Si alguna no la pagaron, se marca «Reclamar» y queda pendiente."""
     x = normalizar(df, TABLA_FACTURAS)
     x["_valor"] = x["valor"].map(money).astype(float)
     x["_cantidad"] = x["cantidad"].map(money).astype(float)
@@ -190,7 +220,19 @@ def preparar_facturas(df: pd.DataFrame | None, prof: pd.DataFrame | None = None)
     x["_periodo"] = [_periodo(p, f) for p, f in zip(x["periodo"], x["fecha"])]
     x["_anulada"] = x["estado"].str.lower().str.startswith("anul")
     x["_cobrada"] = x["estado"].str.lower().str.startswith("cobrad") & ~x["_anulada"]
+    x["_pago_esperado"] = pd.Series(pd.NaT, index=x.index, dtype="datetime64[ns]")
+    sw = x["canal"] == SWISS
+    if sw.any():
+        x.loc[sw, "_pago_esperado"] = x.loc[sw, "_fecha"].map(pago_swiss)
+    hoy_ts = pd.Timestamp(hoy or date.today())
+    x["_cobro_auto"] = (sw & x["estado"].str.lower().str.startswith("pendiente") & x["_pago_esperado"].notna()
+                        & (x["_pago_esperado"] <= hoy_ts)).astype(bool)
+    x.loc[x["_cobro_auto"], "_cobrada"] = True
+    x["_fecha_cobro"] = leer_fechas_ar(x["fecha_cobro"])
+    x.loc[x["_cobro_auto"], "_fecha_cobro"] = x.loc[x["_cobro_auto"], "_pago_esperado"]
     x["_facturado"] = x["_importe"].where(~x["_anulada"], 0.0)
+    x["_cobrado"] = [float(money(c)) if _txt(c) else float(f) for c, f in zip(x["liquidado"], x["_facturado"])]
+    x["_cobrado"] = x["_cobrado"].where(x["_cobrada"], 0.0).astype(float)
     if prof is not None and not prof.empty and len(x):
         desde = x["profesional"].map(lambda n: desde_de(prof, n))
         antes = desde.notna() & x["_fecha"].notna() & (x["_fecha"] < desde)
@@ -296,7 +338,9 @@ def agregar_factura(raw: pd.DataFrame | None, *, profesional: str, canal: str, f
     if not _txt(profesional):
         return None, "Elegí el profesional."
     if not _txt(canal):
-        return None, "Elegí el canal (CMS, facturación propia, OSDE u OSPE)."
+        return None, "Elegí el canal (CMS, facturación propia, OSDE, OSPE o Swiss Medical)."
+    if canal == SWISS and profesional != SWISS_PROFESIONAL:
+        return None, f"Swiss Medical va sólo con la facturación de {SWISS_PROFESIONAL}."
     if imp <= 0:
         return None, "El importe tiene que ser mayor a cero."
     f = _fecha_iso(fecha)
@@ -512,8 +556,8 @@ class Almacen:
 # ---------------------------------------------------------------------------
 # Pantalla
 # ---------------------------------------------------------------------------
-SECCIONES = ["Resumen", "Facturas", "CMS", "ARCA", "Cobranzas", "Pagos", "Cuenta corriente", "Documentos",
-             "Profesionales"]
+SECCIONES = ["Resumen", "Facturas", "CMS", "OSPE", "OSDE", "Swiss Medical", "ARCA", "Cobranzas", "Pagos",
+             "Cuenta corriente", "Documentos", "Profesionales"]
 
 
 def _filtro_periodo(st: Any, fac: pd.DataFrame, pag: pd.DataFrame, key: str) -> tuple[str, str]:
@@ -596,7 +640,7 @@ def render(st: Any, almacen: Almacen, hoy: date | None = None) -> None:
     from vitae.modulos import facturacion_medicos_pro as pro
 
     prof = profesionales(almacen.leer(TABLA_PROFESIONALES))
-    fac = preparar_facturas(almacen.leer(TABLA_FACTURAS), prof)
+    fac = preparar_facturas(almacen.leer(TABLA_FACTURAS), prof, hoy)
     pag = preparar_pagos(almacen.leer(TABLA_PAGOS))
     nombres = nombres_activos(prof)
     pro.kpis(st, fac, pag, hoy)
@@ -614,6 +658,10 @@ def render(st: Any, almacen: Almacen, hoy: date | None = None) -> None:
             pro.adjuntos_cms(st, almacen, fac)
         else:
             fm_cms.render(st, almacen, vista_cms, fac, prof, nombres, hoy)
+    elif seccion in ("OSPE", "OSDE", SWISS):
+        from vitae.modulos import fm_obras
+
+        fm_obras.render(st, almacen, seccion, fac, prof, nombres, hoy)
     elif seccion == "Facturas":
         _render_facturas(st, almacen, fac[fac["canal"] != CMS], prof, nombres, hoy)
         pro.adjuntos_facturas(st, almacen, fac[fac["canal"] != CMS])
