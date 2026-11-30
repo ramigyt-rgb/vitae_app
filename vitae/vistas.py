@@ -384,7 +384,7 @@ def _auth_role_permissions(role: str) -> list[str]:
 # (un usuario por línea).
 USUARIOS_RESTRINGIDOS_POR_DEFECTO = {
     "jmartin": ["Planes de pagos y préstamos", "Deudas Impositivas VMR", "Deudas Impositivas VM"],
-    "paoa": ["Caja Administración"],
+    "paoa": ["Caja Administración", "Criopreservación"],
 }
 
 
@@ -429,7 +429,8 @@ def _auth_is_admin(user: dict[str, Any] | None = None) -> bool:
 # Funciones dentro de cada módulo (cargar / editar / borrar): vitae/core/permisos.py.
 _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formularios": "Gine Vitae",
                         "caja_administracion_historial": "Caja Administración",
-                        "inversiones_movimientos": "Inversiones"}
+                        "inversiones_movimientos": "Inversiones", "crio_movimientos": "Criopreservación",
+                        "crio_tarifas": "Criopreservación"}
 
 
 def _auth_funciones(modulo: str, user: dict[str, Any] | None = None) -> set[str]:
@@ -1762,6 +1763,29 @@ def render_pacientes_pagina() -> None:
 # Facturación Médicos (lo que Ramiro factura a cada profesional): sólo los usuarios exactos del secreto
 # FACTURACION_MEDICOS_USUARIOS (por defecto rchar). Es información del profesional, aparte de Vitae: no está en
 # MODULES, ni en el Panel general, ni en la IA, ni en los permisos de los demás.
+CRIO_USUARIOS_POR_DEFECTO = "paoa"
+
+
+def _auth_ve_crio(user: dict[str, Any] | None = None) -> bool:
+    """Criopreservación (datos de salud de pacientes): administradores y quienes figuran en CRIO_USUARIOS
+    (por defecto paoa, que lo maneja). Nadie más, aunque tenga el permiso del módulo."""
+    user = user or _auth_current_user()
+    if not user:
+        return False
+    if _auth_is_admin(user):
+        return True
+    fijos = _auth_restriccion(user)
+    if fijos is not None:
+        return "Criopreservación" in fijos
+    try:
+        from vitae.core.config import _secret
+
+        lista = str(_secret("CRIO_USUARIOS", "") or "").strip() or CRIO_USUARIOS_POR_DEFECTO
+    except Exception:
+        lista = CRIO_USUARIOS_POR_DEFECTO
+    return str(user.get("usuario") or "").strip().lower() in {u.strip().lower() for u in lista.split(",") if u.strip()}
+
+
 FACTURACION_MEDICOS_USUARIOS_POR_DEFECTO = "rchar"
 
 
@@ -2029,7 +2053,8 @@ def _dg_category(module_name: str, cfg: Dict[str, Any]) -> str:
         f"{module_name} {cfg.get('table', '')} {cfg.get('tipo', '')}"
     )
     detail = _dg_norm(cfg.get("descripcion", ""))
-    if "farmacia" in identity or "caja administracion" in identity or "inversion" in identity:
+    if ("farmacia" in identity or "caja administracion" in identity or "inversion" in identity
+            or "crio" in identity):
         return "Excluir"  # Caja Administración: lo rendido ya está en Caja VMR
     if "convenio" in identity or "nomenclador" in identity:
         return "Convenios"
@@ -21341,6 +21366,25 @@ def render_facturacion_pro(
             if type(exc).__name__ in {"RerunException", "StopException"}:
                 raise
             _vitae_render_error("No pude abrir Tareas Pendientes.", exc, context="tareas_pendientes")
+        return
+
+    # CRIOPRESERVACIÓN (VMR): embriones, óvulos y semen en custodia y su mantenimiento anual. Sólo
+    # administradores y paoa; lo cobrado en efectivo entra en Caja Administración con su recibo.
+    if str(table).lower() == "criopreservacion":
+        if not _auth_ve_crio():
+            st.error("No tenés acceso a Criopreservación.")
+            return
+        from vitae.core.config import LOGO_PATH
+        from vitae.modulos import criopreservacion as _cr
+
+        try:
+            _cr.render(st, leer=get_df, guardar=lambda t, df_nuevo: sync_df_to_sheet(t, df_nuevo),
+                       usuario=str((_auth_current_user() or {}).get("usuario") or ""), es_admin=_auth_is_admin(),
+                       logo=LOGO_PATH if LOGO_PATH.exists() else None)
+        except Exception as exc:
+            if type(exc).__name__ in {"RerunException", "StopException"}:
+                raise
+            _vitae_render_error("No pude abrir Criopreservación.", exc, context="criopreservacion")
         return
 
     # CAJA ADMINISTRACIÓN (VMR, efectivo de recepción): ingresos con recibo, egresos y rendiciones a Ramiro

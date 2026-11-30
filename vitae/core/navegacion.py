@@ -40,6 +40,7 @@ GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
         ("Inversiones", ":material/trending_up:"),
     ]),
     ("Operación clínica", [
+        ("Criopreservación", ":material/ac_unit:"),
         ("Agenda Quirófano", ":material/calendar_month:"),
         ("Farmacia", ":material/medication:"),
         ("Gine Vitae", ":material/female:"),
