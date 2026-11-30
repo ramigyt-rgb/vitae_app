@@ -122,6 +122,28 @@ MODULES: Dict[str, Dict[str, Any]] = {
             ("observaciones", "textarea", False),
         ],
     },
+    "Caja Administración": {
+        "table": "caja_administracion",
+        "empresa": "VMR",
+        "tipo": "caja_administracion",
+        "descripcion": "Caja en efectivo de recepción de VMR (la manejan las administrativas): ingresos de pacientes "
+                       "con recibo (numero_recibo), egresos y rendiciones de dinero a Ramiro (tipo). Pesos y dólares "
+                       "por separado (moneda; cotizacion = la del día para los dólares). historico=true son ingresos "
+                       "viejos importados del Excel: sirven para el análisis mes a mes pero NO para el saldo. "
+                       "estado Anulado no cuenta. Una rendición confirmada ya está sumada en Caja VMR Efectivo: no "
+                       "sumar las dos.",
+        "fields": [
+            ("fecha", "date", True),
+            ("tipo", "select", True, ["Ingreso", "Egreso", "Rendición a Ramiro"]),
+            ("paciente", "text", False),
+            ("dni", "text", False),
+            ("concepto", "text", False),
+            ("moneda", "select", True, ["ARS", "USD"]),
+            ("importe", "money", True),
+            ("cotizacion", "money", False),
+            ("observaciones", "textarea", False),
+        ],
+    },
     "Caja VM": {
         "table": "caja_vm",
         "empresa": "VM",

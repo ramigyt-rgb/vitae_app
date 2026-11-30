@@ -384,6 +384,7 @@ def _auth_role_permissions(role: str) -> list[str]:
 # (un usuario por línea).
 USUARIOS_RESTRINGIDOS_POR_DEFECTO = {
     "jmartin": ["Planes de pagos y préstamos", "Deudas Impositivas VMR", "Deudas Impositivas VM"],
+    "paoa": ["Caja Administración"],
 }
 
 
@@ -426,7 +427,8 @@ def _auth_is_admin(user: dict[str, Any] | None = None) -> bool:
 
 
 # Funciones dentro de cada módulo (cargar / editar / borrar): vitae/core/permisos.py.
-_TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formularios": "Gine Vitae"}
+_TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formularios": "Gine Vitae",
+                        "caja_administracion_historial": "Caja Administración"}
 
 
 def _auth_funciones(modulo: str, user: dict[str, Any] | None = None) -> set[str]:
@@ -2023,8 +2025,8 @@ def _dg_category(module_name: str, cfg: Dict[str, Any]) -> str:
         f"{module_name} {cfg.get('table', '')} {cfg.get('tipo', '')}"
     )
     detail = _dg_norm(cfg.get("descripcion", ""))
-    if "farmacia" in identity:
-        return "Excluir"
+    if "farmacia" in identity or "caja administracion" in identity:
+        return "Excluir"  # Caja Administración: lo rendido ya está en Caja VMR
     if "convenio" in identity or "nomenclador" in identity:
         return "Convenios"
     if "cuenta corriente" in identity:
@@ -21264,6 +21266,22 @@ def render_facturacion_pro(
         )
         return
 
+
+    # CAJA ADMINISTRACIÓN (VMR, efectivo de recepción): ingresos con recibo, egresos y rendiciones a Ramiro
+    # (al confirmarlas entran en Caja VMR → Efectivo). La usuaria paoa sólo ve este módulo.
+    if str(table).lower() == "caja_administracion":
+        from vitae.core.config import LOGO_PATH
+        from vitae.modulos import caja_administracion as _ca
+
+        try:
+            _ca.render(st, leer=get_df, guardar=lambda t, df_nuevo: sync_df_to_sheet(t, df_nuevo),
+                       usuario=str((_auth_current_user() or {}).get("usuario") or ""),
+                       logo=LOGO_PATH if LOGO_PATH.exists() else None)
+        except Exception as exc:
+            if type(exc).__name__ in {"RerunException", "StopException"}:
+                raise
+            _vitae_render_error("No pude abrir Caja Administración.", exc, context="caja_administracion")
+        return
 
     # CAJA VM / CAJA VMR / BANCO GALICIA VM: la planilla mensual (saldo inicial,
     # entradas, salidas, saldo, rubros por color —alquileres y caja gastos
