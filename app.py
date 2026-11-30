@@ -61,6 +61,7 @@ from vitae.vistas import (
     render_facturacion_medicos_pagina,
     require_vitae_login,
     corte_automatico_deuda_total,
+    honorarios_automatico,
     plegar_menu_al_iniciar,
     respaldo_automatico,
     _auth_can_access,
@@ -183,6 +184,7 @@ def _armar_menu() -> dict[str, list]:
 def main() -> None:
     # LOGIN GLOBAL: nada de la aplicación se construye antes de autenticar.
     require_vitae_login()
+    honorarios_automatico()  # Honorarios médicos armados desde Prácticas VMR (antes del corte de Deuda total)
     corte_automatico_deuda_total()  # fin de mes: corte de Deuda total con los datos de los módulos
     respaldo_automatico()  # una vez por día: la planilla entera a la carpeta de respaldo (si está configurada)
 

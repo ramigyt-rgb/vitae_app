@@ -4623,6 +4623,24 @@ def plegar_menu_al_iniciar() -> None:
         pass
 
 
+def honorarios_automatico() -> None:
+    """Honorarios médicos al día con Prácticas VMR (una vez por sesión; nunca frena la app): así el Panel y
+    Deuda total ven los honorarios ya armados aunque nadie abra el módulo."""
+    if st.session_state.get("_hon_auto_revisado"):
+        return
+    st.session_state["_hon_auto_revisado"] = True
+    try:
+        from vitae.modulos import honorarios as _hn
+
+        def _guardar(t: str, df_nuevo: pd.DataFrame) -> None:
+            with _permisos_fn.sistema():  # lo hace la app, no el usuario
+                sync_df_to_sheet(t, df_nuevo)
+
+        _hn.sincronizar_planilla(get_df, _guardar)
+    except Exception as exc:  # pragma: no cover - sin conexión o datos raros: se reintenta en otra sesión
+        print(f"[honorarios] sincronizar: {type(exc).__name__}: {exc}")
+
+
 def corte_automatico_deuda_total() -> None:
     """Corte de Deuda total de fin de mes, solo (una vez por sesión; nunca frena la app)."""
     if st.session_state.get("_dt_auto_revisado"):
@@ -8495,8 +8513,11 @@ def _hon_pct(valor: float) -> str:
 
 
 def _hon_preparar(df: pd.DataFrame) -> tuple[pd.DataFrame | None, dict[str, str | None]]:
-    """Normaliza la planilla de honorarios. Tolera distintos nombres de columna."""
+    """Normaliza la planilla de honorarios. Tolera distintos nombres de columna. Lo «A liquidar» (VMR todavía
+    no cobró la práctica) no es deuda con el médico y no entra (vitae/modulos/honorarios.py)."""
     data = df.copy()
+    if "estado" in data.columns:
+        data = data[data["estado"].astype(str).str.strip() != "A liquidar"]
 
     def clave(valor: object) -> str:
         texto = unicodedata.normalize("NFKD", str(valor))
@@ -21698,6 +21719,27 @@ def render_facturacion_pro(
         )
         return
 
+
+    # HONORARIOS MÉDICOS: 20 % de lo facturado en Prácticas VMR por médico; se debe cuando VMR cobra.
+    if str(table).lower() == "honorarios_medicos":
+        from vitae.core import permisos as _perm
+        from vitae.modulos import honorarios as _hn
+
+        def _guardar_hon(t: str, df_nuevo: pd.DataFrame) -> None:
+            sync_df_to_sheet(t, df_nuevo)
+
+        def _guardar_sync(t: str, df_nuevo: pd.DataFrame) -> None:
+            with _perm.sistema():  # armar la planilla desde Prácticas es automático
+                sync_df_to_sheet(t, df_nuevo)
+
+        try:
+            _hn.sincronizar_planilla(get_df, _guardar_sync)
+            _hn.render(st, leer=get_df, guardar=_guardar_hon, usuario=str((_auth_current_user() or {}).get("usuario") or ""))
+        except Exception as exc:
+            if type(exc).__name__ in {"RerunException", "StopException"}:
+                raise
+            _vitae_render_error("No pude abrir Honorarios médicos.", exc, context="honorarios_medicos")
+        return
 
     # INVERSIONES: inversores, capital, intereses mes a mes, proyección, simulador y prospectos.
     if str(table).lower() == "inversiones":
