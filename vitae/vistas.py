@@ -431,7 +431,8 @@ _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formular
                         "caja_administracion_historial": "Caja Administración",
                         "caja_quirofano_historial": "Caja Quirófano",
                         "inversiones_movimientos": "Inversiones", "crio_movimientos": "Criopreservación",
-                        "crio_tarifas": "Criopreservación", "crio_mensajes": "Criopreservación"}
+                        "crio_tarifas": "Criopreservación", "crio_mensajes": "Criopreservación",
+                        "crio_protocolo": "Criopreservación"}
 
 
 def _auth_funciones(modulo: str, user: dict[str, Any] | None = None) -> set[str]:
