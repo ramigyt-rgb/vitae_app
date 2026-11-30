@@ -429,6 +429,7 @@ def _auth_is_admin(user: dict[str, Any] | None = None) -> bool:
 # Funciones dentro de cada módulo (cargar / editar / borrar): vitae/core/permisos.py.
 _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formularios": "Gine Vitae",
                         "caja_administracion_historial": "Caja Administración",
+                        "caja_quirofano_historial": "Caja Quirófano",
                         "inversiones_movimientos": "Inversiones", "crio_movimientos": "Criopreservación",
                         "crio_tarifas": "Criopreservación", "crio_mensajes": "Criopreservación"}
 
@@ -713,11 +714,29 @@ def _auth_usa_copiloto(user: dict[str, Any] | None = None) -> bool:
     return any(p.startswith("mod::") or p in {"dashboard_global", "configuracion"} for p in perms)
 
 
+CAJA_QUIROFANO_USUARIOS_POR_DEFECTO = "gvaldez"
+
+
+def _auth_rinde_caja_quirofano(user: dict[str, Any] | None) -> bool:
+    """Germán (gvaldez): a él se le rinde Caja Quirófano; siempre la ve, tenga o no el permiso cargado."""
+    if not user:
+        return False
+    try:
+        from vitae.core.config import _secret
+
+        lista = str(_secret("CAJA_QUIROFANO_USUARIOS", "") or "").strip() or CAJA_QUIROFANO_USUARIOS_POR_DEFECTO
+    except Exception:
+        lista = CAJA_QUIROFANO_USUARIOS_POR_DEFECTO
+    return str(user.get("usuario") or "").strip().lower() in {u.strip().lower() for u in lista.split(",") if u.strip()}
+
+
 def _auth_can_access(permission: str | None, company: str | None = None, user: dict[str, Any] | None = None) -> bool:
     user = user or _auth_current_user()
     if not user:
         return False
     if _auth_is_admin(user):
+        return True
+    if permission == "mod::Caja Quirófano" and _auth_rinde_caja_quirofano(user):
         return True
     if permission and permission not in _auth_user_permissions(user):
         # Acceso parcial (una sección): habilita el módulo, sin exigir empresa.
@@ -2053,7 +2072,8 @@ def _dg_category(module_name: str, cfg: Dict[str, Any]) -> str:
         f"{module_name} {cfg.get('table', '')} {cfg.get('tipo', '')}"
     )
     detail = _dg_norm(cfg.get("descripcion", ""))
-    if ("farmacia" in identity or "caja administracion" in identity or "inversion" in identity
+    if ("farmacia" in identity or "caja administracion" in identity or "caja quirofano" in identity
+            or "inversion" in identity
             or "crio" in identity):
         return "Excluir"  # Caja Administración: lo rendido ya está en Caja VMR
     if "convenio" in identity or "nomenclador" in identity:
@@ -21385,6 +21405,22 @@ def render_facturacion_pro(
             if type(exc).__name__ in {"RerunException", "StopException"}:
                 raise
             _vitae_render_error("No pude abrir Criopreservación.", exc, context="criopreservacion")
+        return
+
+    # CAJA QUIRÓFANO (VM, efectivo): igual que Caja Administración; se le rinde a Germán (gvaldez) y al
+    # confirmar entra en Caja VM.
+    if str(table).lower() == "caja_quirofano":
+        from vitae.core.config import LOGO_PATH
+        from vitae.modulos import caja_quirofano as _cq
+
+        try:
+            _cq.render(st, leer=get_df, guardar=lambda t, df_nuevo: sync_df_to_sheet(t, df_nuevo),
+                       usuario=str((_auth_current_user() or {}).get("usuario") or ""),
+                       logo=LOGO_PATH if LOGO_PATH.exists() else None)
+        except Exception as exc:
+            if type(exc).__name__ in {"RerunException", "StopException"}:
+                raise
+            _vitae_render_error("No pude abrir Caja Quirófano.", exc, context="caja_quirofano")
         return
 
     # CAJA ADMINISTRACIÓN (VMR, efectivo de recepción): ingresos con recibo, egresos y rendiciones a Ramiro

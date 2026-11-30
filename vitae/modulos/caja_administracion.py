@@ -20,18 +20,26 @@ from typing import Any, Callable
 
 import pandas as pd
 
-TABLA = "caja_administracion"
-TABLA_HISTORIAL = "caja_administracion_historial"
-TABLA_CAJA_VMR = "caja_vmr"
-EDITORES_TOTALES = {"rchar"}
-EMPRESA = "Vitae Medicina Reproductiva"
+# Otra caja igual (Caja Quirófano) carga este mismo archivo con sus datos en _CFG_CAJA (ver caja_quirofano.py).
+_CFG: dict[str, Any] = dict(globals().get("_CFG_CAJA") or {})
+NOMBRE = _CFG.get("nombre", "Caja Administración")
+TABLA = _CFG.get("tabla", "caja_administracion")
+TABLA_HISTORIAL = _CFG.get("tabla_historial", "caja_administracion_historial")
+TABLA_CAJA_VMR = _CFG.get("tabla_destino", "caja_vmr")  # adonde entra la rendición cuando se confirma
+DESTINO = _CFG.get("destino", "Caja VMR")
+DESTINO_LARGO = _CFG.get("destino_largo", "Caja VMR → Efectivo")
+EDITORES_TOTALES = set(_CFG.get("editores", {"rchar"}))  # confirman rendiciones y ven todo
+QUIEN = _CFG.get("quien", "Ramiro")  # a quién se le rinde
+EMPRESA = _CFG.get("empresa", "Vitae Medicina Reproductiva")
+PREFIJO_ID = _CFG.get("prefijo_id", "CA")
+K = _CFG.get("clave", "ca")  # prefijo de las claves de pantalla
 
-INGRESO, EGRESO, RENDICION = "Ingreso", "Egreso", "Rendición a Ramiro"
+INGRESO, EGRESO, RENDICION = "Ingreso", "Egreso", f"Rendición a {QUIEN}"
 TIPOS = [INGRESO, EGRESO, RENDICION]
 MONEDAS = ["ARS", "USD"]
 PENDIENTE, CONFIRMADA = "Pendiente de confirmar", "Confirmada"
 ACTIVO, ANULADO = "Activo", "Anulado"
-CONCEPTO_RENDICION_VMR = "RENDICIÓN CAJA ADMINISTRACIÓN"
+CONCEPTO_RENDICION_VMR = _CFG.get("concepto_rendicion", "RENDICIÓN CAJA ADMINISTRACIÓN")
 
 COLUMNAS = ["id", "numero_recibo", "fecha", "tipo", "paciente", "dni", "concepto", "moneda", "importe",
             "cotizacion", "observaciones", "historico", "estado", "motivo_anulacion", "rendicion_estado",
@@ -154,7 +162,7 @@ def normalizar(raw: pd.DataFrame | None) -> pd.DataFrame:
     x = x[(x["id"] != "") | (x["importe"] != "")].reset_index(drop=True)
     sin = x["id"] == ""
     if sin.any():
-        x.loc[sin, "id"] = [f"CA-{uuid.uuid4().hex[:10].upper()}" for _ in range(int(sin.sum()))]
+        x.loc[sin, "id"] = [f"{PREFIJO_ID}-{uuid.uuid4().hex[:10].upper()}" for _ in range(int(sin.sum()))]
     x.loc[x["estado"] == "", "estado"] = ACTIVO
     x.loc[x["tipo"] == "", "tipo"] = INGRESO
     x.loc[x["moneda"] == "", "moneda"] = "ARS"
@@ -282,9 +290,9 @@ def alta(raw: pd.DataFrame | None, hist: pd.DataFrame | None, *, usuario: str, t
         return None, None, "", err
     fila = {c: "" for c in x.columns}
     fila.update({
-        "id": f"CA-{uuid.uuid4().hex[:10].upper()}", "fecha": _iso(fecha_), "tipo": tipo,
+        "id": f"{PREFIJO_ID}-{uuid.uuid4().hex[:10].upper()}", "fecha": _iso(fecha_), "tipo": tipo,
         "paciente": _txt(paciente).upper(), "dni": _txt(dni), "moneda": moneda,
-        "concepto": _txt(concepto) or ("Rendición de dinero a Ramiro" if tipo == RENDICION else ""),
+        "concepto": _txt(concepto) or (f"Rendición de dinero a {QUIEN}" if tipo == RENDICION else ""),
         "importe": f"{abs(numero(importe)):.2f}",
         "cotizacion": f"{numero(cotizacion):.2f}" if moneda == "USD" and numero(cotizacion) > 0 else "",
         "observaciones": _txt(observaciones), "historico": "", "estado": ACTIVO,
@@ -302,9 +310,9 @@ def puede_editar(fila: pd.Series | dict[str, Any], usuario: str) -> tuple[bool, 
     if _txt(usuario).lower() in EDITORES_TOTALES:
         return True, ""
     if _si(fila.get("historico")):
-        return False, "Los registros del histórico sólo los cambia Ramiro."
+        return False, f"Los registros del histórico sólo los cambia {QUIEN}."
     if fila.get("tipo") == RENDICION and fila.get("rendicion_estado") == CONFIRMADA:
-        return False, "La rendición ya fue confirmada por Ramiro: sólo él puede cambiarla."
+        return False, f"La rendición ya fue confirmada por {QUIEN}: sólo él puede cambiarla."
     return True, ""
 
 
@@ -380,7 +388,7 @@ def confirmar_rendicion(raw: pd.DataFrame | None, hist: pd.DataFrame | None, raw
                         *, usuario: str, quien: str = "") -> tuple[Any, Any, Any, str]:
     """Ramiro recibió la plata: la rendición pasa a Confirmada y entra en Caja VMR → Efectivo."""
     if _txt(usuario).lower() not in EDITORES_TOTALES:
-        return None, None, None, "Sólo Ramiro confirma las rendiciones."
+        return None, None, None, f"Sólo {QUIEN} confirma las rendiciones."
     x = normalizar(raw)
     m = x.index[(x["id"] == id_) & (x["tipo"] == RENDICION)]
     if not len(m):
@@ -394,7 +402,7 @@ def confirmar_rendicion(raw: pd.DataFrame | None, hist: pd.DataFrame | None, raw
 
     vmr = raw_vmr.copy() if isinstance(raw_vmr, pd.DataFrame) else pd.DataFrame()
     if any(_ref(id_) in _txt(v) for c in vmr.columns for v in vmr[c]):
-        return None, None, None, "Esa rendición ya figura en Caja VMR."
+        return None, None, None, f"Esa rendición ya figura en {DESTINO}."
     f = x.loc[i]
     obs = " · ".join(p for p in (f"Rendición {_ref(id_)}", _txt(f["observaciones"])) if p)
     nueva_vmr = cj.fila_nueva(vmr, fecha=f["fecha"], concepto=CONCEPTO_RENDICION_VMR, entrada=numero(f["importe"]),
@@ -403,7 +411,7 @@ def confirmar_rendicion(raw: pd.DataFrame | None, hist: pd.DataFrame | None, raw
     x.at[i, "rendicion_estado"] = CONFIRMADA
     x.at[i, "rendicion_confirmada_por"], x.at[i, "rendicion_confirmada_el"] = usuario, _ahora()
     h = _con_historial(hist, [_hist(usuario, x.loc[i], "Rendición confirmada", "Rendición", PENDIENTE,
-                                    f"{CONFIRMADA} · entró en Caja VMR Efectivo")])
+                                    f"{CONFIRMADA} · entró en {DESTINO_LARGO}")])
     return x, h, nueva_vmr, ""
 
 
@@ -411,7 +419,7 @@ def desconfirmar_rendicion(raw: pd.DataFrame | None, hist: pd.DataFrame | None, 
                            id_: str, *, usuario: str) -> tuple[Any, Any, Any, str]:
     """Vuelve a pendiente y saca el ingreso de Caja VMR (sólo rchar)."""
     if _txt(usuario).lower() not in EDITORES_TOTALES:
-        return None, None, None, "Sólo Ramiro puede deshacer una confirmación."
+        return None, None, None, f"Sólo {QUIEN} puede deshacer una confirmación."
     x = normalizar(raw)
     m = x.index[x["id"] == id_]
     if not len(m) or x.at[m[0], "rendicion_estado"] != CONFIRMADA:
@@ -423,7 +431,7 @@ def desconfirmar_rendicion(raw: pd.DataFrame | None, hist: pd.DataFrame | None, 
     x.at[i, "rendicion_estado"] = PENDIENTE
     x.at[i, "rendicion_confirmada_por"] = x.at[i, "rendicion_confirmada_el"] = ""
     h = _con_historial(hist, [_hist(usuario, x.loc[i], "Confirmación deshecha", "Rendición", CONFIRMADA,
-                                    f"{PENDIENTE} · se sacó de Caja VMR")])
+                                    f"{PENDIENTE} · se sacó de {DESTINO}")])
     return x, h, vmr, ""
 
 
@@ -681,7 +689,7 @@ def importar(raw: pd.DataFrame | None, hist: pd.DataFrame | None, filas: pd.Data
     nuevas = []
     fijos: set[str] = set()
     for _, r in filas.iterrows():
-        id_ = f"CA-{uuid.uuid4().hex[:10].upper()}"
+        id_ = f"{PREFIJO_ID}-{uuid.uuid4().hex[:10].upper()}"
         rec = _txt(r.get("recibo")) if "recibo" in filas.columns else ""
         if rec:
             fijos.add(id_)
@@ -784,12 +792,12 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
     usuario = _txt(usuario).lower()
     es_ramiro = usuario in EDITORES_TOTALES
     st.markdown(_CSS, unsafe_allow_html=True)
-    aviso = st.session_state.pop("ca_aviso", None)
+    aviso = st.session_state.pop(f"{K}_aviso", None)
     if aviso:
         st.success(aviso)
     raw = leer(TABLA)
     d = preparar(raw)
-    secciones = ["Caja", "Cargar", "Rendir a Ramiro"] + (["Análisis", "Historial", "Importar"] if es_ramiro else [])
+    secciones = ["Caja", "Cargar", f"Rendir a {QUIEN}"] + (["Análisis", "Historial", "Importar"] if es_ramiro else [])
     pend = rendiciones_pendientes(d)
     kp = [("Efectivo en caja · pesos", dinero(saldo(d, "ARS")), "sin el histórico")]
     if (caja_real(d)["moneda"] == "USD").any():
@@ -799,14 +807,14 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
                    " · ".join(dinero(pend.loc[pend["moneda"] == m, "_importe"].sum(), m) for m in MONEDAS
                               if (pend["moneda"] == m).any())))
     _kpis(st, kp)
-    seccion = st.segmented_control("Sección", secciones, default="Caja", key="ca_seccion",
+    seccion = st.segmented_control("Sección", secciones, default="Caja", key=f"{K}_seccion",
                                    label_visibility="collapsed") or "Caja"
     ctx = {"leer": leer, "guardar": guardar, "usuario": usuario, "es_ramiro": es_ramiro, "hoy": hoy, "logo": logo}
     if seccion == "Caja":
         _render_caja(st, d, ctx)
     elif seccion == "Cargar":
         _render_cargar(st, d, ctx)
-    elif seccion == "Rendir a Ramiro":
+    elif seccion == f"Rendir a {QUIEN}":
         _render_rendir(st, d, ctx)
     elif seccion == "Análisis":
         _render_analisis(st, d, hoy)
@@ -817,14 +825,20 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
 
 
 def _guardar_todo(st: Any, ctx: dict[str, Any], pestanas: list[tuple[str, pd.DataFrame]], ok: str) -> bool:
+    from vitae.core import permisos
+
     try:
         for t, df in pestanas:
-            ctx["guardar"](t, df)
+            if t == TABLA_CAJA_VMR:  # la rendición confirmada entra sola en la caja de destino (la hace la app)
+                with permisos.sistema():
+                    ctx["guardar"](t, df)
+            else:
+                ctx["guardar"](t, df)
     except Exception as exc:
         st.error(f"No se pudo guardar: {exc}" if isinstance(exc, PermissionError)
                  else f"No se pudo guardar ({type(exc).__name__}). Probá de nuevo.")
         return False
-    st.session_state["ca_aviso"] = ok
+    st.session_state[f"{K}_aviso"] = ok
     st.rerun()
     return True
 
@@ -837,8 +851,8 @@ def _render_caja(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     c1, c2 = st.columns([1, 1.4])
     from vitae.core.helpers import nombre_mes_es
 
-    mes = c1.selectbox("Mes", meses, key="ca_mes", format_func=nombre_mes_es)
-    buscar = c2.text_input("Buscar", key="ca_buscar", placeholder="Paciente, concepto o N° de recibo")
+    mes = c1.selectbox("Mes", meses, key=f"{K}_mes", format_func=nombre_mes_es)
+    buscar = c2.text_input("Buscar", key=f"{K}_buscar", placeholder="Paciente, concepto o N° de recibo")
     inicio = pd.Period(mes, freq="M").start_time
     vistos = d[(d["_mes"] == mes) & ~d["_historico"]]
     if buscar.strip():
@@ -913,14 +927,14 @@ def _dialogo_recibo(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
         st.download_button("Descargar recibo (PDF)", data=rc.pdf_recibo(datos, ctx.get("logo")),
                            file_name=f"recibo_{datos['numero']}.pdf", mime="application/pdf", type="primary",
                            icon=":material/picture_as_pdf:", use_container_width=True, on_click="ignore",
-                           key=f"ca_pdf_{f['id']}")
+                           key=f"{K}_pdf_{f['id']}")
 
     st.dialog("Recibo de pago", width="medium")(cuerpo)()
 
 
 def _dialogo_editar(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
     ok, motivo = puede_editar(f, ctx["usuario"])
-    k = f"ca_ed_{f['id']}"
+    k = f"{K}_ed_{f['id']}"
 
     def cuerpo() -> None:
         quien = f"cargado por {f['creado_por'] or '—'} el {f['creado_el'] or '—'}"
@@ -986,19 +1000,19 @@ def _dialogo_editar(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
 
 def _render_cargar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     tipo = INGRESO  # en Cargar sólo hay ingresos: lo que sale de la caja es la rendición a Ramiro
-    with st.form("ca_nuevo", clear_on_submit=True):
+    with st.form(f"{K}_nuevo", clear_on_submit=True):
         c1, c2, c3 = st.columns([1, 1, 1])
-        fe = c1.date_input("Fecha", value=ctx["hoy"], format="DD/MM/YYYY", key="ca_n_fecha")
-        mon = c2.selectbox("Moneda", MONEDAS, key="ca_n_moneda", format_func=lambda m: "Pesos" if m == "ARS" else "Dólares")
-        imp = c3.number_input("Importe", min_value=0.0, step=1000.0, format="%.2f", key="ca_n_importe")
+        fe = c1.date_input("Fecha", value=ctx["hoy"], format="DD/MM/YYYY", key=f"{K}_n_fecha")
+        mon = c2.selectbox("Moneda", MONEDAS, key=f"{K}_n_moneda", format_func=lambda m: "Pesos" if m == "ARS" else "Dólares")
+        imp = c3.number_input("Importe", min_value=0.0, step=1000.0, format="%.2f", key=f"{K}_n_importe")
         c4, c5 = st.columns([1.6, 1])
-        pac = c4.text_input("Paciente", key="ca_n_pac", placeholder="APELLIDO NOMBRE")
-        dni = c5.text_input("DNI (opcional)", key="ca_n_dni")
+        pac = c4.text_input("Paciente", key=f"{K}_n_pac", placeholder="APELLIDO NOMBRE")
+        dni = c5.text_input("DNI (opcional)", key=f"{K}_n_dni")
         c6, c7 = st.columns([1.6, 1])
-        con = c6.text_input("Concepto", key="ca_n_con", placeholder="Práctica o motivo")
+        con = c6.text_input("Concepto", key=f"{K}_n_con", placeholder="Práctica o motivo")
         cot = c7.number_input("Cotización del día (si es en dólares)", min_value=0.0, step=10.0, format="%.2f",
-                              key="ca_n_cot")
-        obs = st.text_input("Observaciones (opcional)", key="ca_n_obs")
+                              key=f"{K}_n_cot")
+        obs = st.text_input("Observaciones (opcional)", key=f"{K}_n_obs")
         enviar = st.form_submit_button("Guardar", type="primary", use_container_width=True)
     if enviar:
         x, h, id_, err = alta(ctx["leer"](TABLA), ctx["leer"](TABLA_HISTORIAL), usuario=ctx["usuario"], tipo=tipo,
@@ -1013,12 +1027,12 @@ def _render_cargar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
 
 
 def _render_rendir(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
-    with st.form("ca_rendir", clear_on_submit=True):
+    with st.form(f"{K}_rendir", clear_on_submit=True):
         c1, c2, c3 = st.columns(3)
-        fe = c1.date_input("Fecha", value=ctx["hoy"], format="DD/MM/YYYY", key="ca_r_fecha")
-        mon = c2.selectbox("Moneda", MONEDAS, key="ca_r_moneda", format_func=lambda m: "Pesos" if m == "ARS" else "Dólares")
-        imp = c3.number_input("Importe que se entrega", min_value=0.0, step=1000.0, format="%.2f", key="ca_r_importe")
-        obs = st.text_input("Observaciones (opcional)", key="ca_r_obs")
+        fe = c1.date_input("Fecha", value=ctx["hoy"], format="DD/MM/YYYY", key=f"{K}_r_fecha")
+        mon = c2.selectbox("Moneda", MONEDAS, key=f"{K}_r_moneda", format_func=lambda m: "Pesos" if m == "ARS" else "Dólares")
+        imp = c3.number_input("Importe que se entrega", min_value=0.0, step=1000.0, format="%.2f", key=f"{K}_r_importe")
+        obs = st.text_input("Observaciones (opcional)", key=f"{K}_r_obs")
         enviar = st.form_submit_button("Registrar rendición", type="primary", use_container_width=True)
     st.caption(f"En caja: {dinero(saldo(d, 'ARS'))}" + (f" · {dinero(saldo(d, 'USD'), 'USD')}"
                                                         if (caja_real(d)['moneda'] == 'USD').any() else ""))
@@ -1031,7 +1045,7 @@ def _render_rendir(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
             st.error(err)
             return
         _guardar_todo(st, ctx, [(TABLA, x), (TABLA_HISTORIAL, h)], "Rendición registrada: queda pendiente hasta que "
-                      "Ramiro la confirme.")
+                      f"{QUIEN} la confirme.")
     r = d[(d["tipo"] == RENDICION) & d["_activo"]].sort_values("_fecha", ascending=False)
     if r.empty:
         return
@@ -1045,7 +1059,7 @@ def _render_rendir(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
         if not ctx["es_ramiro"]:
             continue
         if estado != CONFIRMADA:
-            if c2.button("Recibido", key=f"ca_conf_{f['id']}", type="primary", icon=":material/check:",
+            if c2.button("Recibido", key=f"{K}_conf_{f['id']}", type="primary", icon=":material/check:",
                          use_container_width=True):
                 x, h, vmr, err = confirmar_rendicion(ctx["leer"](TABLA), ctx["leer"](TABLA_HISTORIAL),
                                                      ctx["leer"](TABLA_CAJA_VMR), f["id"], usuario=ctx["usuario"])
@@ -1053,16 +1067,16 @@ def _render_rendir(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
                     st.error(err)
                 else:
                     _guardar_todo(st, ctx, [(TABLA_CAJA_VMR, vmr), (TABLA, x), (TABLA_HISTORIAL, h)],
-                                  "Rendición confirmada: entró en Caja VMR → Efectivo.")
-        elif c2.button("Deshacer", key=f"ca_desc_{f['id']}", icon=":material/undo:", use_container_width=True,
-                       help="Vuelve a pendiente y la saca de Caja VMR"):
+                                  f"Rendición confirmada: entró en {DESTINO_LARGO}.")
+        elif c2.button("Deshacer", key=f"{K}_desc_{f['id']}", icon=":material/undo:", use_container_width=True,
+                       help=f"Vuelve a pendiente y la saca de {DESTINO}"):
             x, h, vmr, err = desconfirmar_rendicion(ctx["leer"](TABLA), ctx["leer"](TABLA_HISTORIAL),
                                                     ctx["leer"](TABLA_CAJA_VMR), f["id"], usuario=ctx["usuario"])
             if err:
                 st.error(err)
             else:
                 _guardar_todo(st, ctx, [(TABLA_CAJA_VMR, vmr), (TABLA, x), (TABLA_HISTORIAL, h)],
-                              "Confirmación deshecha: se sacó de Caja VMR.")
+                              f"Confirmación deshecha: se sacó de {DESTINO}.")
 
 
 def _render_analisis(st: Any, d: pd.DataFrame, hoy: date) -> None:
@@ -1124,7 +1138,7 @@ def _render_historial(st: Any, leer: Callable[[str], pd.DataFrame]) -> None:
         if c not in h.columns:
             h[c] = ""
     h = h[COL_HISTORIAL].iloc[::-1]
-    quien = st.selectbox("Usuario", ["Todos"] + sorted({_txt(u) for u in h["usuario"] if _txt(u)}), key="ca_h_u")
+    quien = st.selectbox("Usuario", ["Todos"] + sorted({_txt(u) for u in h["usuario"] if _txt(u)}), key=f"{K}_h_u")
     if quien != "Todos":
         h = h[h["usuario"] == quien]
     st.dataframe(h.rename(columns={"fecha_hora": "Cuándo", "usuario": "Quién", "numero_recibo": "Recibo",
@@ -1133,7 +1147,7 @@ def _render_historial(st: Any, leer: Callable[[str], pd.DataFrame]) -> None:
 
 
 def _render_importar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
-    arch = st.file_uploader("Excel de ingresos", type=["xlsm", "xlsx", "xls", "csv"], key="ca_imp_arch")
+    arch = st.file_uploader("Excel de ingresos", type=["xlsm", "xlsx", "xls", "csv"], key=f"{K}_imp_arch")
     if arch is None:
         return
     try:
@@ -1147,7 +1161,7 @@ def _render_importar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     nombres = list(hojas)
     sug = hoja_sugerida(hojas)
     hoja = st.selectbox("Hoja", nombres, index=nombres.index(sug) if sug in nombres else 0,
-                        key=f"ca_imp_hoja_{arch.name}") if len(hojas) > 1 else nombres[0]
+                        key=f"{K}_imp_hoja_{arch.name}") if len(hojas) > 1 else nombres[0]
     df = hojas[hoja]
     auto = detectar_columnas(df)
     opciones = ["—"] + [c for c in df.columns if c != MONEDA_COL]
@@ -1158,14 +1172,14 @@ def _render_importar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     mapa = {}
     for j, (clave, etq) in enumerate(etiquetas.items()):
         v = cols[j % 5].selectbox(etq, opciones, index=opciones.index(auto[clave]) if auto.get(clave) in opciones else 0,
-                                  key=f"ca_imp_{clave}_{hoja}")
+                                  key=f"{K}_imp_{clave}_{hoja}")
         if v != "—":
             mapa[clave] = v
     umbral = 0.0
     sin_moneda = "moneda" not in mapa and "usd" not in mapa
     if sin_moneda:
         umbral = float(st.number_input("Importes menores a esto son dólares", min_value=0.0, value=10000.0,
-                                       step=1000.0, format="%.0f", key="ca_imp_umbral"))
+                                       step=1000.0, format="%.0f", key=f"{K}_imp_umbral"))
     filas = filas_importables(df, mapa, umbral_usd=umbral)
     if filas.empty:
         st.warning("No encontré ingresos con fecha e importe. Revisá las columnas elegidas.")
@@ -1190,14 +1204,14 @@ def _render_importar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     cc = st.column_config
     ed = st.data_editor(
         vista[["recibo", "fecha", "paciente", "concepto", "moneda", "importe", "moneda_segun"]],
-        key=f"ca_imp_ed_{hoja}_{umbral}", hide_index=True, use_container_width=True, num_rows="fixed",
+        key=f"{K}_imp_ed_{hoja}_{umbral}", hide_index=True, use_container_width=True, num_rows="fixed",
         disabled=["recibo", "fecha", "paciente", "concepto", "importe", "moneda_segun"],
         column_config={"recibo": "Recibo", "fecha": "Fecha", "paciente": "Paciente", "concepto": "Concepto",
                        "moneda": cc.SelectboxColumn("Moneda", options=MONEDAS, required=True),
                        "importe": cc.NumberColumn("Importe", format="%.2f"), "moneda_segun": "Moneda según"})
     filas = filas.assign(moneda=list(ed["moneda"]))
-    historico = st.checkbox("Es histórico (sólo para el análisis, no suma al saldo)", value=True, key="ca_imp_hist")
-    if st.button(f"Importar {len(filas)} ingresos", type="primary", key="ca_imp_ok", icon=":material/upload:"):
+    historico = st.checkbox("Es histórico (sólo para el análisis, no suma al saldo)", value=True, key=f"{K}_imp_hist")
+    if st.button(f"Importar {len(filas)} ingresos", type="primary", key=f"{K}_imp_ok", icon=":material/upload:"):
         x, h, n = importar(ctx["leer"](TABLA), ctx["leer"](TABLA_HISTORIAL), filas, usuario=ctx["usuario"],
                            historico=historico)
         _guardar_todo(st, ctx, [(TABLA, x), (TABLA_HISTORIAL, h)],

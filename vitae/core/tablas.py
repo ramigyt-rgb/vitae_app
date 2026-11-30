@@ -137,6 +137,23 @@ MODULES: Dict[str, Dict[str, Any]] = {
             ("observaciones", "textarea", False),
         ],
     },
+    "Caja Quirófano": {
+        "table": "caja_quirofano",
+        "empresa": "VM",
+        "tipo": "caja_quirofano",
+        "descripcion": "Caja en efectivo de quirófano de Vitae Medical: ingresos de pacientes con recibo y rendiciones de "
+                       "dinero a Germán (gvaldez), que son la única salida. Pesos y dólares por separado. Una rendición "
+                       "confirmada ya está sumada en Caja VM: no sumar las dos. historico=true no cuenta para el saldo.",
+        "fields": [
+            ("fecha", "date", True),
+            ("tipo", "select", True, ["Ingreso", "Egreso", "Rendición a Germán"]),
+            ("paciente", "text", False),
+            ("concepto", "text", False),
+            ("moneda", "select", True, ["ARS", "USD"]),
+            ("importe", "money", True),
+            ("observaciones", "textarea", False),
+        ],
+    },
     "Caja Administración": {
         "table": "caja_administracion",
         "empresa": "VMR",
