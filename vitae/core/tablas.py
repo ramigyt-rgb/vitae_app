@@ -406,21 +406,23 @@ MODULES: Dict[str, Dict[str, Any]] = {
         ],
     },
     "Deuda total": {
-        "table": "deuda_total_manual",
+        "table": "deuda_total_cortes",
         "empresa": "VITAE",
         "tipo": "deuda",
-        "descripcion": "Carga manual de deudas no contempladas en otros módulos. El tablero también calcula deuda total automática.",
+        "descripcion": "Cortes de deuda de VMR y VM como la planilla DEUDA TOTAL: una fila por corte (AAAA-MM), empresa, "
+                       "grupo (ARCA, DGR, Sindicatos, Municipalidad, Bancos y préstamos, Proveedores, Edificio, "
+                       "Honorarios, Otros), concepto, moneda e importe. El total de un corte es la suma de sus conceptos "
+                       "por moneda (nunca sumar USD con ARS). Las filas con grupo CONTROL son el TOTAL que decía la "
+                       "planilla, sólo para comparar: no se suman.",
         "fields": [
-            ("fecha", "date", True),
-            ("empresa", "select", True, ["VMR", "VM", "VITAE"]),
-            ("acreedor", "text", True),
+            ("corte", "text", True),
+            ("empresa", "select", True, ["VMR", "VM"]),
+            ("grupo", "select", True, ["ARCA", "DGR", "Sindicatos", "Municipalidad", "Bancos y préstamos",
+                                       "Proveedores", "Edificio", "Honorarios", "Otros"]),
             ("concepto", "text", True),
-            ("importe_original", "money", True),
-            ("pagado", "money", False),
-            ("saldo", "money", True),
-            ("vencimiento", "date", False),
-            ("estado", "select", True, ["Pendiente", "Parcial", "Pagado", "Vencido", "Refinanciado"]),
-            ("observaciones", "textarea", False),
+            ("moneda", "select", True, ["ARS", "USD"]),
+            ("importe", "money", True),
+            ("nota", "text", False),
         ],
     },
     "Contratos": {

@@ -60,7 +60,8 @@ TABLAS = {
     "pagos_pendientes_vitae": "Pagos pendientes Vitae", "honorarios_medicos": "Honorarios médicos",
     "deudas_impositivas_vmr": "Deudas Impositivas VMR", "deudas_impositivas_vm": "Deudas Impositivas VM",
     "planes_pagos_prestamos": "Planes de pagos y préstamos", "cuenta_corriente_vmr": "Cuenta Corriente VMR",
-    "cuenta_corriente_vm": "Cuenta Corriente VM", "deuda_total_manual": "Deuda total",
+    "cuenta_corriente_vm": "Cuenta Corriente VM", "deuda_total_manual": "Deuda total (versión anterior)",
+    "deuda_total_cortes": "Deuda total",
     "gastos_comunes": "Gastos comunes", "agenda_quirofano": "Agenda Quirófano", "gine_vitae": "Gine Vitae",
     gf.TABLA: "Gine Vitae · Formularios", "tareas_pendientes": "Tareas Pendientes", "vencimientos": "Vencimientos",
     "contratos": "Contratos", "valores_alquileres": "Valores Alquileres", "mamografia": "Mamografía",
@@ -230,8 +231,21 @@ def cuenta_corriente(df: pd.DataFrame | None, hoy: pd.Timestamp) -> dict[str, An
             "pagar_vencido": t["ARS_vencido"], "facturas": t["ARS_n"] + t["USD_n"]}
 
 
+def deuda_total_cortes(df: pd.DataFrame | None) -> dict[str, Any]:
+    """Mismo cálculo que el módulo Deuda total: el último corte (suma real de los conceptos)."""
+    from vitae.modulos import deuda_total as dtm
+
+    if _vacio(df):
+        return {"hay": False}
+    r = dtm.resumen(dtm.preparar(df))
+    if not r.get("hay"):
+        return {"hay": False}
+    return {"hay": True, "ars": r["ars"], "usd": r["usd"], "corte": nombre_mes(r["corte"]), "vencido": 0.0,
+            "var_ars": r["var_ars"], "anterior": nombre_mes(r["anterior"]) if r["anterior"] else ""}
+
+
 def deuda_total(df: pd.DataFrame | None, enriquecer: Callable | None) -> dict[str, Any]:
-    """Último corte del módulo Deuda total (deuda consolidada ARS y USD)."""
+    """Último corte de la versión anterior del módulo Deuda total (deuda consolidada ARS y USD)."""
     if _vacio(df) or enriquecer is None:
         return {"hay": False}
     data = enriquecer(df)
@@ -395,7 +409,9 @@ def calcular(dfs: dict[str, pd.DataFrame], mes: str, hoy: pd.Timestamp | None = 
     m["planes"] = _seguro(lambda: planes(g("planes_pagos_prestamos"), hoy))
     m["cc"] = {e: _seguro(lambda t=t: cuenta_corriente(g(t), hoy))
                for e, t in (("VMR", "cuenta_corriente_vmr"), ("VM", "cuenta_corriente_vm"))}
-    m["deuda_total"] = _seguro(lambda: deuda_total(g("deuda_total_manual"), p.get("deuda_total")))
+    m["deuda_total"] = _seguro(lambda: deuda_total_cortes(g("deuda_total_cortes")))
+    if not m["deuda_total"].get("hay"):
+        m["deuda_total"] = _seguro(lambda: deuda_total(g("deuda_total_manual"), p.get("deuda_total")))
     m["gastos"] = _seguro(lambda: gastos_comunes(g("gastos_comunes"), mes))
     m["quirofano"] = _seguro(lambda: quirofano(g("agenda_quirofano"), mes, hoy))
     m["gine"] = _seguro(lambda: gine(g("gine_vitae"), mes, p.get("gine")))
@@ -658,8 +674,11 @@ def html_tarjetas(m: dict[str, Any]) -> str:
                                                    f"A cobrar {pesos(cc['a_cobrar'], 0)}" if cc.get("a_cobrar") else "") if x))
               if cc.get("hay") else _sin_datos(f"Cuenta corriente {e}", cc))
     dt = m["deuda_total"]
-    c += (_linea("Deuda total (último corte)", pesos(dt["ars"], 0), sub_k=dt["corte"],
-                 sub_v=(cj.dinero(dt["usd"], "USD") if dt["usd"] > 0.004 else ""))
+    var_dt = dt.get("var_ars")
+    c += (_linea("Deuda total (último corte)", pesos(dt["ars"], 0),
+                 sub_k=dt["corte"] + (f" · {'bajó' if var_dt < 0 else 'subió'} {pesos(abs(var_dt), 0)} desde "
+                                      f"{dt.get('anterior', '').lower()}" if var_dt else ""),
+                 sub_v=(cj.dinero(dt["usd"], "USD") if dt["usd"] > 0.004 else ""), alerta_sub=False)
           if dt.get("hay") else _sin_datos("Deuda total (último corte)", dt))
     gc = m["gastos"]
     if gc.get("hay"):
