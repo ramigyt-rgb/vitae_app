@@ -66,7 +66,7 @@ COL_TARIFAS = ["desde", "valor_anual", "usuario", "creado_el"]
 COL_MENSAJES = ["etapa", "texto", "usuario", "creado_el"]
 COL_PROTOCOLO = ["orden", "paso", "dias", "detalle", "usuario", "creado_el"]
 DATOS_PAGO = "Datos de pago"  # se guarda en crio_mensajes como una etapa más
-AUTOMATICO = "automático"  # usuario de lo que carga la app sola (Facturación VMR, Agenda)
+AUTOMATICO = "automático"  # usuario de lo que carga la app sola (Prácticas VMR, Agenda)
 PROTOCOLO_SUGERIDO = [("Último aviso", 180, "Aviso formal de que el mantenimiento está impago."),
                       ("Carta documento", 365, "Intimación por escrito según lo que indique el abogado."),
                       ("Decisión de dirección", 730, "Qué hacer según el consentimiento firmado.")]
@@ -877,11 +877,11 @@ def editar(raw: pd.DataFrame | None, mov: pd.DataFrame | None, id_: str, cambios
         sin_pagos = normalizar_mov(mov)
         sin_pagos = sin_pagos[(sin_pagos["registro_id"] == id_) & (sin_pagos["estado"] != ANULADO)
                               & sin_pagos["tipo"].isin([PAGO, COBERTURA, AJUSTE])]
-        auto = x.at[i, "hoja"] == "Facturación VMR"
+        auto = x.at[i, "hoja"] in ("Facturación VMR", "Prácticas VMR")
         if sin_pagos.empty and (x.at[i, "hoja"] == "" or (auto and x.at[i, "primer_anio"] != "Sin dato")):
             h = hasta_inicial(x.at[i, "fecha_crio"], x.at[i, "obra_social"], x.at[i, "primer_anio"])
             x.at[i, "cubierto_hasta"] = "" if pd.isna(h) else h.strftime("%Y-%m-%d")
-    if x.at[i, "hoja"] == "Facturación VMR" and x.at[i, "cantidad"] and x.at[i, "primer_anio"] != "Sin dato":
+    if x.at[i, "hoja"] in ("Facturación VMR", "Prácticas VMR") and x.at[i, "cantidad"] and x.at[i, "primer_anio"] != "Sin dato":
         x.at[i, "revisar"] = ""  # ya se completó lo que faltaba
     x.at[i, "modificado_por"], x.at[i, "modificado_el"] = usuario, _ahora()
     return x, _con(mov, [_mov(id_, NOTA, usuario, detalle="Cambio de datos · " + " · ".join(notas))]), ""
@@ -1745,7 +1745,7 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
 
 def _al_dia_solo(st: Any, leer: Callable[[str], pd.DataFrame], guardar: Callable[[str, pd.DataFrame], Any],
                  raw: pd.DataFrame, raw_mov: pd.DataFrame, hoy: date) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Lo de Facturación VMR y la Agenda se carga solo (una vez cada 30 minutos por sesión)."""
+    """Lo de Prácticas VMR y la Agenda se carga solo (una vez cada 30 minutos por sesión)."""
     from vitae.core import fecha as fx
 
     ahora = fx.ahora()
@@ -1836,7 +1836,7 @@ def _hoy_pantalla(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     auto = auto[_fechas(auto["creado_el"]) >= pd.Timestamp(ctx["hoy"]) - pd.Timedelta(days=14)] if len(auto) else auto
     nuevas = d[(d["creado_por"] == AUTOMATICO) & (_fechas(d["creado_el"]) >= pd.Timestamp(ctx["hoy"]) - pd.Timedelta(days=14))]
     if hechos or len(auto) or len(nuevas):
-        with st.expander(f"Cargado solo desde Facturación VMR y la Agenda ({len(auto) + len(nuevas)} en 14 días)",
+        with st.expander(f"Cargado solo desde Prácticas VMR y la Agenda ({len(auto) + len(nuevas)} en 14 días)",
                          expanded=bool(hechos)):
             pac = dict(zip(d["id"], d["paciente"]))
             filas = [{"Fecha": fmt_fecha(r["fecha"]), "Paciente": pac.get(r["registro_id"], ""), "Qué": r["tipo"],

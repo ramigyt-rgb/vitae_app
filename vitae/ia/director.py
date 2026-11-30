@@ -810,6 +810,14 @@ def _briefing_categoria_modulo(
 
     nombre = str(nombre_modulo).lower().strip()
 
+    if "práctica" in nombre or "practica" in nombre:
+
+        return "facturacion"
+
+    if nombre in ("facturación vmr", "facturación vm", "facturacion vmr", "facturacion vm"):
+
+        return "otros"  # facturas de ARCA: registro fiscal, no la facturación de prácticas
+
     if "factur" in nombre:
 
         return "facturacion"
@@ -3391,7 +3399,7 @@ en el Dashboard.
 
 Los módulos pueden incluir:
 
-- Facturación VMR y VM.
+- Prácticas VMR y VM (facturación de prácticas) y Facturación VMR / VM (facturas de ARCA).
 
 - Cajas.
 

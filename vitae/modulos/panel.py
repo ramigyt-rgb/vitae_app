@@ -56,7 +56,7 @@ BORDO, VERDE, AMBAR, ROJO, AZUL, GRIS = "#8C2853", "#2F7D4F", "#C58A32", "#B14E5
 
 TABLAS = {
     "caja_vmr": "Caja VMR", "banco_macro_vmr": "Banco Macro VMR", "caja_vm": "Caja VM",
-    "banco_galicia_vm": "Banco Galicia VM", "facturacion_vmr": "Facturación VMR", "facturacion_vm": "Facturación VM",
+    "banco_galicia_vm": "Banco Galicia VM", "facturacion_vmr": "Prácticas VMR", "facturacion_vm": "Prácticas VM",
     "pagos_pendientes_vitae": "Pagos pendientes Vitae", "honorarios_medicos": "Honorarios médicos",
     "deudas_impositivas_vmr": "Deudas Impositivas VMR", "deudas_impositivas_vm": "Deudas Impositivas VM",
     "planes_pagos_prestamos": "Planes de pagos y préstamos", "cuenta_corriente_vmr": "Cuenta Corriente VMR",
@@ -459,18 +459,18 @@ def alertas(m: dict[str, Any]) -> list[dict[str, str]]:
     for e, f in m["fact"].items():
         if f.get("vencido", 0) > 0.5:
             os_txt = ", ".join(n for n, _ in f.get("os_vencido", [])[:2])
-            add("alta", f"Facturación {e}: cobros vencidos",
+            add("alta", f"Prácticas {e}: cobros vencidos",
                 f"{pesos(f['vencido'], 0)} en {f['facturas_vencidas']} facturas" + (f" · {os_txt}" if os_txt else ""),
-                f"Facturación {e}")
+                f"Prácticas {e}")
     for e, cfe in m.get("control_fact", {}).items():
         if cfe.get("sin_facturar_vencido"):
-            add("alta", f"Facturación {e}: sin facturar con el plazo de 60 días vencido",
-                f"{cfe['sin_facturar_vencido']} registro(s)", f"Facturación {e}")
+            add("alta", f"Prácticas {e}: sin facturar con el plazo de 60 días vencido",
+                f"{cfe['sin_facturar_vencido']} registro(s)", f"Prácticas {e}")
         if cfe.get("debitos", 0) > 0.5:
-            add("media", f"Facturación {e}: débitos para reclamar", pesos(cfe["debitos"], 0), f"Facturación {e}")
+            add("media", f"Prácticas {e}: débitos para reclamar", pesos(cfe["debitos"], 0), f"Prácticas {e}")
         if cfe.get("esta_semana"):
-            add("media", f"Facturación {e}: para hacer esta semana",
-                f"{cfe['esta_semana']} (plazos y facturas por vencer)", f"Facturación {e}")
+            add("media", f"Prácticas {e}: para hacer esta semana",
+                f"{cfe['esta_semana']} (plazos y facturas por vencer)", f"Prácticas {e}")
     for e, i in m["impuestos"].items():
         if i.get("vencido", 0) > 0.5:
             add("alta", f"Impuestos vencidos {e}", pesos(i["vencido"], 0), f"Deudas Impositivas {e}")
@@ -667,7 +667,7 @@ def html_tarjetas(m: dict[str, Any]) -> str:
                     sub_v=(f"{aq['deudores']} deben {pesos(aq['adeudado'], 0)} de meses anteriores"
                            if aq["adeudado"] > 0.5 else "nadie debe meses anteriores"),
                     alerta_sub=aq["adeudado"] > 0.5)
-    tarjetas.append(_tarjeta("Facturación y cobranza", f"{mes_txt} · igual que Facturación VMR y VM", BORDO, t))
+    tarjetas.append(_tarjeta("Facturación y cobranza", f"{mes_txt} · igual que Prácticas VMR y VM", BORDO, t))
 
     # Obligaciones
     c = ""
@@ -799,7 +799,7 @@ def excel_resumen(m: dict[str, Any]) -> bytes:
         if f.get("hay"):
             for k, n in (("facturado", "Facturado del mes"), ("cobrado", "Cobrado del mes"),
                          ("pendiente", "Pendiente del mes"), ("a_cobrar", "A cobrar total"), ("vencido", "Vencido")):
-                filas.append((f"Facturación {e}", n, round(f[k], 2)))
+                filas.append((f"Prácticas {e}", n, round(f[k], 2)))
     if m["pagos"].get("hay"):
         filas.append(("Obligaciones", f"Pagos pendientes ({nombre_mes(m['pagos']['mes'])})", round(m["pagos"]["saldo"], 2)))
     if m["honorarios"].get("hay"):

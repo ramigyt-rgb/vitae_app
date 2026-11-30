@@ -13,8 +13,10 @@ EMPRESAS = {
 
 GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
     ("Facturación y cobros", [
-        ("Facturación VMR", ":material/receipt_long:"),
-        ("Facturación VM", ":material/receipt_long:"),
+        ("Prácticas VMR", ":material/receipt_long:"),
+        ("Prácticas VM", ":material/receipt_long:"),
+        ("Facturación VMR", ":material/request_quote:"),
+        ("Facturación VM", ":material/request_quote:"),
         ("Cuenta Corriente VMR", ":material/account_balance_wallet:"),
         ("Cuenta Corriente VM", ":material/account_balance_wallet:"),
         ("Honorarios médicos", ":material/medical_information:"),

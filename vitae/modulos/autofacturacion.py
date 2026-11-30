@@ -6,10 +6,10 @@ son de VMR (fertilidad); todo lo demás es de VM (quirófano). VMR y VM no se me
 nada de una en la otra.
 
 Cuando en la Agenda una cirugía pasa a «Realizado»:
-- si es de VM, se carga sola en Facturación VM (paciente, fecha, obra social, procedimiento, médico,
+- si es de VM, se carga sola en Prácticas VM (paciente, fecha, obra social, procedimiento, médico,
   importe sugerido, estado Pendiente y la documentación que ya figura en la Agenda). Si ya está en
-  Facturación VM, no se duplica;
-- si es de VMR, NO se escribe nada: queda como solicitud en Facturación VMR (1 · Cargar → «Solicitudes
+  Prácticas VM, no se duplica;
+- si es de VMR, NO se escribe nada: queda como solicitud en Prácticas VMR (1 · Cargar → «Solicitudes
   de la Agenda»), donde se agrega o se descarta.
 
 Sólo las recién realizadas (las que pasan a «Realizado» al guardar): lo viejo de la Agenda no se revisa,
@@ -71,7 +71,7 @@ def avisos_sin_realizar(antes: pd.DataFrame | None, despues: pd.DataFrame | None
     out = []
     for _, r in nuevas.iterrows():
         emp = cf.empresa_procedimiento(r["procedimiento"])
-        donde = "se carga sola en Facturación VM" if emp == "VM" else "queda como solicitud en Facturación VMR"
+        donde = "se carga sola en Prácticas VM" if emp == "VM" else "queda como solicitud en Prácticas VMR"
         out.append(f"{_texto(r['procedimiento']) or 'Cirugía'} de {_texto(r['paciente'])} quedó «{r['estado']}»: "
                    f"cuando la marques «Realizado» {donde}.")
     return out
@@ -148,15 +148,15 @@ def al_guardar_agenda(antes: pd.DataFrame | None, despues: pd.DataFrame, leer: C
     if nuevas.empty:
         return avisos
     emp = nuevas["procedimiento"].map(cf.empresa_procedimiento)
-    # VM: se carga sola (sólo se lee y se escribe Facturación VM)
+    # VM: se carga sola (sólo se lee y se escribe Prácticas VM)
     vm = nuevas[emp == "VM"]
     if len(vm):
         cambios = a_facturacion(vm, {"VM": leer(TABLAS["VM"])}, hoy, agenda_raw=despues)
         for empresa, (df, pacientes) in cambios.items():
             guardar(TABLAS[empresa], df)
-            avisos.append(f"Cargada en Facturación {empresa}: " + ", ".join(pacientes))
-    # VMR: no se escribe nada; queda como solicitud en Facturación VMR
+            avisos.append(f"Cargada en Prácticas {empresa}: " + ", ".join(pacientes))
+    # VMR: no se escribe nada; queda como solicitud en Prácticas VMR
     vmr = nuevas[emp == "VMR"]
     if len(vmr):
-        avisos.append("Solicitud en Facturación VMR (1 · Cargar): " + ", ".join(_texto(p) for p in vmr["paciente"]))
+        avisos.append("Solicitud en Prácticas VMR (1 · Cargar): " + ", ".join(_texto(p) for p in vmr["paciente"]))
     return avisos

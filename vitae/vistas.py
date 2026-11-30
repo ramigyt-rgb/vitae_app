@@ -221,20 +221,50 @@ def _auth_bool(value: Any) -> bool:
     return str(value).strip().lower() in {"1", "true", "si", "sí", "yes", "activo", "active"}
 
 
+# «Facturación VMR / VM» pasó a llamarse «Prácticas VMR / VM» y los nombres viejos son ahora los módulos de
+# facturas de ARCA. Los permisos guardados antes del cambio (sin la marca) se leen con el nombre nuevo; al
+# guardar se agrega la marca, así un «Facturación VMR» guardado después es el módulo nuevo.
+_MARCA_PRACTICAS = "v::practicas"
+_RENOMBRADOS = {"Facturación VMR": "Prácticas VMR", "Facturación VM": "Prácticas VM"}
+
+
+def _es_permiso(v: str) -> bool:
+    return v.startswith(("mod::", "fn::", "v::")) or v in {"dashboard_global", "configuracion"}
+
+
+def _migrar_permisos(valores: list[str]) -> list[str]:
+    if _MARCA_PRACTICAS in valores or not any(_es_permiso(v) for v in valores):
+        return [v for v in valores if v != _MARCA_PRACTICAS]
+    out = []
+    for v in valores:
+        for viejo, nuevo in _RENOMBRADOS.items():
+            if v == f"mod::{viejo}":
+                v = f"mod::{nuevo}"
+            elif v.startswith(f"fn::{viejo}::"):
+                v = f"fn::{nuevo}::" + v[len(f"fn::{viejo}::"):]
+        out.append(v)
+    return out
+
+
 def _auth_pack(values: Any) -> str:
     if values is None:
         return ""
     if isinstance(values, str):
         values = [v.strip() for v in values.split("|") if v.strip()]
-    return "|".join(dict.fromkeys(str(v).strip() for v in values if str(v).strip()))
+    limpios = [str(v).strip() for v in values if str(v).strip() and str(v).strip() != _MARCA_PRACTICAS]
+    if any(_es_permiso(v) for v in limpios):
+        limpios.append(_MARCA_PRACTICAS)
+    return "|".join(dict.fromkeys(limpios))
 
 
 def _auth_unpack(value: Any) -> list[str]:
     if value is None or (isinstance(value, float) and pd.isna(value)):
         return []
     if isinstance(value, (list, tuple, set)):
-        return [str(v).strip() for v in value if str(v).strip()]
-    return [v.strip() for v in str(value).split("|") if v.strip()]
+        valores = [str(v).strip() for v in value if str(v).strip()]
+    else:
+        valores = [v.strip() for v in str(value).split("|") if v.strip()]
+    return _migrar_permisos(valores)
 
 
 def _auth_hash_password(password: str, salt_hex: str | None = None) -> tuple[str, str]:
@@ -402,6 +432,8 @@ def _usuarios_restringidos() -> dict[str, list[str]]:
         if ":" in linea:
             u, mods = linea.split(":", 1)
             out[u.strip().lower()] = [m.strip() for m in mods.split("|") if m.strip()]
+    if out and "practicas" not in crudo.lower() and "prácticas" not in crudo.lower():  # escrito antes del cambio de nombre
+        out = {u: [_RENOMBRADOS.get(m, m) for m in ms] for u, ms in out.items()}
     return out or USUARIOS_RESTRINGIDOS_POR_DEFECTO
 
 
@@ -2077,7 +2109,7 @@ def _dg_category(module_name: str, cfg: Dict[str, Any]) -> str:
     detail = _dg_norm(cfg.get("descripcion", ""))
     if ("farmacia" in identity or "caja administracion" in identity or "caja quirofano" in identity
             or "inversion" in identity
-            or "crio" in identity):
+            or "crio" in identity or str(cfg.get("tipo", "")) == "arca"):
         return "Excluir"  # Caja Administración: lo rendido ya está en Caja VMR
     if "convenio" in identity or "nomenclador" in identity:
         return "Convenios"
@@ -3251,7 +3283,7 @@ def _dg_render_overview(
         "Cobrado · facturas del período",
         fmt_money(model["collected_period"]),
         delta=f"{model['collection_rate']:.1f}% del facturado" if model["billed_period"] > 0 else None,
-        help="Usa exactamente los mismos registros filtrados por fecha base que Facturación VM/VMR.",
+        help="Usa exactamente los mismos registros filtrados por fecha base que Prácticas VM/VMR.",
     )
     k4.metric("Flujo neto de fondos", fmt_money(model["cash_flow"]))
 
@@ -21426,6 +21458,21 @@ def render_facturacion_pro(
             _vitae_render_error("No pude abrir Caja Quirófano.", exc, context="caja_quirofano")
         return
 
+    # FACTURACIÓN VMR / VM: las facturas de ARCA (emitidas y recibidas, desde Mis Comprobantes), con el cruce
+    # contra Prácticas y Cuenta corriente de la misma empresa (vitae/modulos/arca.py).
+    if str(table).lower() in ("arca_vmr", "arca_vm"):
+        from vitae.modulos import arca as _arca
+
+        try:
+            _arca.render(st, tabla=str(table).lower(), leer=get_df,
+                         guardar=lambda t, df_nuevo: sync_df_to_sheet(t, df_nuevo),
+                         usuario=str((_auth_current_user() or {}).get("usuario") or ""))
+        except Exception as exc:
+            if type(exc).__name__ in {"RerunException", "StopException"}:
+                raise
+            _vitae_render_error(f"No pude abrir {module_name}.", exc, context=f"arca:{table}")
+        return
+
     # CAJA ADMINISTRACIÓN (VMR, efectivo de recepción): ingresos con recibo, egresos y rendiciones a Ramiro
     # (al confirmarlas entran en Caja VMR → Efectivo). La usuaria paoa sólo ve este módulo.
     if str(table).lower() == "caja_administracion":
@@ -24157,7 +24204,7 @@ def render_resumen_empresas_pro(
 
             "banco": "Banco Macro VMR",
 
-            "facturacion": "Facturación VMR",
+            "facturacion": "Prácticas VMR",
 
         },
 
@@ -24171,7 +24218,7 @@ def render_resumen_empresas_pro(
 
             "banco": "Banco Galicia VM",
 
-            "facturacion": "Facturación VM",
+            "facturacion": "Prácticas VM",
 
         },
 

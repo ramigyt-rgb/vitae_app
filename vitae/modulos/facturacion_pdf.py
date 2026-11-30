@@ -108,7 +108,7 @@ def pdf_mes(empresa: str, mes: str, nums: dict[str, Any], lista: list[dict[str, 
     from reportlab.platypus import Paragraph, Spacer
 
     e = _estilos()
-    titulo = f"Facturación {empresa} · {mes_txt(mes).capitalize()}"
+    titulo = f"Prácticas {empresa} · {mes_txt(mes).capitalize()}"
     if cierre:
         estado = f"Mes cerrado el {cierre.get('cerrado_el', '')}" + (f" por {cierre['usuario']}" if cierre.get("usuario") else "")
         if cambio:
@@ -156,7 +156,7 @@ def pdf_anio(empresa: str, anio: int, tabla_anio: pd.DataFrame, nums_anio: dict[
     from reportlab.platypus import Paragraph, Spacer
 
     e = _estilos()
-    titulo = f"Facturación {empresa} · Año {anio}"
+    titulo = f"Prácticas {empresa} · Año {anio}"
     cerrados = int(tabla_anio["Estado"].str.contains("Cerrado").sum()) if len(tabla_anio) else 0
     c: list[Any] = [Paragraph(titulo, e["titulo"]),
                     Paragraph(f"Mes a mes por fecha de prestación. Meses cerrados: {cerrados} de {len(tabla_anio)}.", e["sub"])]

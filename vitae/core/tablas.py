@@ -101,7 +101,7 @@ MODULES: Dict[str, Dict[str, Any]] = {
     
     ],
   },
-    "Facturación VMR": {
+    "Prácticas VMR": {
         "table": "facturacion_vmr",
         "empresa": "VMR",
         "tipo": "facturacion",
@@ -234,7 +234,7 @@ MODULES: Dict[str, Dict[str, Any]] = {
             ("oculta", "text", False),
         ],
     },
-    "Facturación VM": {
+    "Prácticas VM": {
         "table": "facturacion_vm",
         "empresa": "VM",
         "tipo": "facturacion",
@@ -253,6 +253,53 @@ MODULES: Dict[str, Dict[str, Any]] = {
             ("valor_usd", "money", False),
             ("estado", "select", True, ["Pendiente", "Completo", "Parcial", "Vencido", "Anulado"]),
             ("observaciones", "textarea", False),
+        ],
+    },
+    "Facturación VMR": {
+        "table": "arca_vmr",
+        "empresa": "VMR",
+        "tipo": "arca",
+        "descripcion": "Facturas de ARCA de Vitae Medicina Reproductiva (Mis Comprobantes): sentido Emitida (a obras "
+                       "sociales y pacientes) o Recibida (de proveedores). tipo (Factura A/B/C, Nota de Crédito…; las notas "
+                       "de crédito vienen en negativo), punto_venta, numero, cae, doc_numero = CUIT de la otra parte, "
+                       "contraparte = su nombre, moneda (ARS / USD: nunca sumar dólares con pesos), neto_gravado, iva, "
+                       "total. Es el registro fiscal; la facturación de prácticas está en Prácticas VMR.",
+        "fields": [
+            ("sentido", "select", True, ["Emitida", "Recibida"]),
+            ("fecha", "date", True),
+            ("tipo", "text", True),
+            ("punto_venta", "text", True),
+            ("numero", "text", True),
+            ("cae", "text", False),
+            ("doc_numero", "text", False),
+            ("contraparte", "text", False),
+            ("moneda", "select", False, ["ARS", "USD"]),
+            ("neto_gravado", "money", False),
+            ("iva", "money", False),
+            ("total", "money", True),
+        ],
+    },
+    "Facturación VM": {
+        "table": "arca_vm",
+        "empresa": "VM",
+        "tipo": "arca",
+        "descripcion": "Facturas de ARCA de Vitae Medical (Mis Comprobantes): sentido Emitida o Recibida. tipo (las notas "
+                       "de crédito vienen en negativo), punto_venta, numero, cae, doc_numero = CUIT de la otra parte, "
+                       "contraparte, moneda (nunca sumar dólares con pesos), neto_gravado, iva, total. Es el registro "
+                       "fiscal; la facturación de prácticas está en Prácticas VM.",
+        "fields": [
+            ("sentido", "select", True, ["Emitida", "Recibida"]),
+            ("fecha", "date", True),
+            ("tipo", "text", True),
+            ("punto_venta", "text", True),
+            ("numero", "text", True),
+            ("cae", "text", False),
+            ("doc_numero", "text", False),
+            ("contraparte", "text", False),
+            ("moneda", "select", False, ["ARS", "USD"]),
+            ("neto_gravado", "money", False),
+            ("iva", "money", False),
+            ("total", "money", True),
         ],
     },
     "Deudas Impositivas VMR": {

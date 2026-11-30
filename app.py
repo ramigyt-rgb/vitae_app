@@ -86,8 +86,9 @@ def _slug(texto: str) -> str:
 
 
 def _es_facturacion(module_name: str, cfg: dict) -> bool:
-    identity = f"{module_name} {cfg.get('table', '')}".lower()
-    return "factur" in identity and ("vmr" in identity or " vm" in f" {identity}")
+    """Prácticas VMR / VM (antes «Facturación»): abren la pantalla de facturación de prácticas. Los módulos
+    Facturación VMR / VM nuevos (facturas de ARCA) van por su propia vista."""
+    return str(cfg.get("table", "")).lower() in ("facturacion_vmr", "facturacion_vm")
 
 
 def _pagina_modulo(module_name: str):

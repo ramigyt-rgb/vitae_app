@@ -1,4 +1,4 @@
-"""Luz, experta en Facturación VMR y VM.
+"""Luz, experta en Prácticas VMR y VM (antes «Facturación VMR / VM»).
 
 Herramientas de consulta que usan EXACTAMENTE las funciones del módulo de
 Facturación (vitae/modulos/facturacion.py, con el ajuste que le hace
@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 import pandas as pd
 
-EMPRESAS = {"VMR": "Facturación VMR", "VM": "Facturación VM"}
+EMPRESAS = {"VMR": "Prácticas VMR", "VM": "Prácticas VM"}
 PERIODOS = ["Mes actual", "Mes anterior", "Últimos 3 meses", "Últimos 12 meses", "Año actual", "Año anterior",
             "Todo el historial"]
 AGRUPACIONES = {"obra_social": ("_obra_social", "Obra social"), "medico": ("_medico", "Médico"),
@@ -151,7 +151,7 @@ def _json(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, default=str)
 
 
-INSTRUCCIONES = """EXPERTA EN FACTURACIÓN VMR Y VM (sabés todo del módulo; usá SIEMPRE las herramientas facturacion_*)
+INSTRUCCIONES = """EXPERTA EN PRÁCTICAS VMR Y VM (lo que antes se llamaba Facturación VMR / VM; sabés todo del módulo; usá SIEMPRE las herramientas facturacion_*)
 - Para cualquier número de facturación usá facturacion_resumen, facturacion_agrupado, facturacion_pendientes,
   facturacion_buscar o facturacion_calidad: calculan igual que la pantalla de Facturación y el Panel general.
   No uses consultar/listar_registros para facturación.
@@ -171,7 +171,7 @@ INSTRUCCIONES = """EXPERTA EN FACTURACIÓN VMR Y VM (sabés todo del módulo; us
   sin cargar van a la empresa de su procedimiento: en VMR sólo las de VMR (reproducción); el resto, en VM.
 - Débitos: lo que la obra social pagó de menos (columnas debito, debito_estado: A reclamar, Reclamado, Recuperado,
   Aceptado; debito_motivo). Un débito no recuperado no es cobrado; si se aceptó, deja de ser deuda.
-- Si te preguntan cómo hacer algo en la pantalla: Facturación VMR/VM tiene Control (bandeja de hoy, controles y
+- Si te preguntan cómo hacer algo en la pantalla: Prácticas VMR/VM tiene Control (bandeja de hoy, controles y
   cierre de mes, donde se resuelve todo ahí mismo), Resumen, Cobranza, Producción y Calidad (análisis) y Registros, Cargar, Importar y Exportar (gestión). En Registros («Editar registros») se
   filtra por obra social y por cobro (Pendientes, Vencidos, Cobrados, Sin importe) y muestra el total facturado y
   pendiente de lo filtrado."""
@@ -212,7 +212,7 @@ def herramientas(datos: Any, hoy: pd.Timestamp | None = None) -> list[Callable[.
         if len(juntas) > 1:
             salida["ambas"] = resumen(pd.concat(juntas, ignore_index=True))
         if not juntas:
-            return _json({"error": "No tenés acceso a Facturación VMR ni VM."})
+            return _json({"error": "No tenés acceso a Prácticas VMR ni VM."})
         return _json(salida)
 
     def facturacion_agrupado(agrupar: str = "obra_social", empresa: str = "ambas", periodo: str = "Mes actual",
@@ -319,7 +319,7 @@ def herramientas(datos: Any, hoy: pd.Timestamp | None = None) -> list[Callable[.
                 "bandeja": _tabla(r["bandeja"].drop(columns=["_fila"], errors="ignore"), limite),
             }
         if not salida:
-            return _json({"error": "No tenés acceso a Facturación VMR ni VM."})
+            return _json({"error": "No tenés acceso a Prácticas VMR ni VM."})
         return _json(salida)
 
     return [facturacion_resumen, facturacion_agrupado, facturacion_pendientes, facturacion_buscar,
