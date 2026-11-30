@@ -812,8 +812,6 @@ def render_planes(raw: pd.DataFrame | None, *, guardar: Callable[[pd.DataFrame],
         (f"Cuotas de {nombre_mes(ma).split()[0].lower()}", pesos(r["cuota_mes"], 0),
          f"Pagado {pesos(r['cuota_mes_pagada'], 0)}", "#C9895B"),
     ])
-    st.caption(f"Totales como la columna TOTAL de la planilla: todas las cuotas desde {desde_t} (pagadas y por pagar). "
-               f"Falta pagar en total: {pesos(r['pendiente'])} en {r['activos']} planes activos.")
     if r["atrasado"] > 0.5:
         st.markdown(f'<div style="background:#FFF3F3;border-left:4px solid #BD4B4B;border-radius:10px;padding:.5rem .8rem;'
                     f'margin:.2rem 0 .6rem">⚠️ {r["con_atraso"]} plan(es) con cuotas impagas o atrasadas: '

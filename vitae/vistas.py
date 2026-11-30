@@ -21270,6 +21270,29 @@ def render_facturacion_pro(
         return
 
 
+    # TAREAS PENDIENTES: igual a la planilla (fecha, tarea, prioridad, estado, observaciones).
+    if str(table).lower() == "tareas_pendientes":
+        from vitae.modulos import tareas as _tp
+
+        def _planilla_tareas() -> pd.DataFrame | None:
+            try:
+                from vitae.core.database import _hojas_por_nombre
+
+                hojas = _hojas_por_nombre(refrescar=True)
+                nombre = next((h for h in hojas if str(h).strip().upper() == _tp.PESTANA_PLANILLA), None)
+                return get_df(nombre) if nombre else None
+            except Exception:
+                return None
+
+        try:
+            _tp.render(st, leer=lambda: get_df(table), guardar=lambda df_nuevo: sync_df_to_sheet(table, df_nuevo),
+                       usuario=str((_auth_current_user() or {}).get("usuario") or ""), leer_planilla=_planilla_tareas)
+        except Exception as exc:
+            if type(exc).__name__ in {"RerunException", "StopException"}:
+                raise
+            _vitae_render_error("No pude abrir Tareas Pendientes.", exc, context="tareas_pendientes")
+        return
+
     # CAJA ADMINISTRACIÓN (VMR, efectivo de recepción): ingresos con recibo, egresos y rendiciones a Ramiro
     # (al confirmarlas entran en Caja VMR → Efectivo). La usuaria paoa sólo ve este módulo.
     if str(table).lower() == "caja_administracion":
@@ -23690,7 +23713,7 @@ def render_resumen_empresa(titulo, empresa, dfs):
             if "vencimiento" in df.columns:
                 vencidos_emp += len(df)
             if name == "Tareas Pendientes" and "estado" in df.columns:
-                tareas_emp += len(df[~df["estado"].astype(str).str.lower().isin(["finalizada", "cancelada"])])
+                tareas_emp += len(df[~df["estado"].astype(str).str.lower().isin(["finalizada", "cancelada", "completo"])])
         resultado = cobrado - a_pagar_emp
         promedio = facturacion / pacientes if pacientes > 0 else 0
         st.divider()
