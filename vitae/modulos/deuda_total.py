@@ -110,6 +110,11 @@ def nombre_corte_largo(c: str) -> str:
         return c
 
 
+def eje_fechas(cs: list[str]) -> pd.DatetimeIndex:
+    """Eje de los gráficos en orden de fecha (con texto se ordenaría alfabéticamente: abr, ago, dic…)."""
+    return pd.DatetimeIndex([pd.Period(c, freq="M").to_timestamp() for c in cs], name="Corte")
+
+
 def corte_de(v: Any) -> str:
     """«Hasta 31/7/25», «11/25», «3/26», «2026-11», «noviembre 2026» → AAAA-MM."""
     if isinstance(v, (date, datetime, pd.Timestamp)):
@@ -334,7 +339,8 @@ def plan_pago(deuda_actual: float, pago_mensual: float, desde: str) -> dict[str,
         k += 1
         pago = min(pago_mensual, saldo_)
         saldo_ -= pago
-        filas.append({"Mes": nombre_corte(str(inicio + k)), "Pago": pago, "Queda": saldo_})
+        filas.append({"Mes": nombre_corte(str(inicio + k)), "_fecha": (inicio + k).to_timestamp(), "Pago": pago,
+                      "Queda": saldo_})
     return {"meses": k, "fin": str(inicio + k), "cronograma": pd.DataFrame(filas)}
 
 
@@ -449,8 +455,16 @@ def leer_planilla(contenido: bytes, nombre: str = "") -> pd.DataFrame:
             continue
         col_n = col_v + 1 if col_v + 1 < ancho else None
         # fecha del corte: arriba del valor (fila del título o la siguiente); el del bloque VMR vale para el VM
-        etiqueta = next((_txt(m[r][col_v]) for r in range(i, min(i + 2, filas_n)) if corte_de(m[r][col_v])), "")
+        etiqueta = next((_txt(m[r][col_v]) if not isinstance(m[r][col_v], (datetime, date)) else
+                         pd.Timestamp(m[r][col_v]).strftime("%m/%y")
+                         for r in range(max(i - 1, 0), min(i + 3, filas_n)) if corte_de(m[r][col_v])), "")
         corte = corte_de(etiqueta)
+        if not corte and col_v in cortes_col:
+            corte, etiqueta = cortes_col[col_v]
+        if not corte and col_v + 1 < ancho:
+            # sin fecha arriba del valor: el mes de la columna de notas («julio 25»)
+            etiqueta = next((_txt(m[r][col_v + 1]) for r in range(i, min(i + 3, filas_n)) if corte_de(m[r][col_v + 1])), "")
+            corte = corte_de(etiqueta)
         if not corte and col_v in cortes_col:
             corte, etiqueta = cortes_col[col_v]
         if not corte:
@@ -574,7 +588,12 @@ _CSS = """<style>
 .dt2-pl tr.t td{font-weight:800;background:#D9EAD3;border-top:2px solid #9BC48B}
 .dt2-pl td.up{color:#B14E5E}.dt2-pl td.dn{color:#2F7D4F}
 .dt2-pl td small{display:block;color:#8A7F85;font-size:.68rem;font-weight:400}
-.dt2-pl .tit{background:#C8668F;color:#fff;text-align:center !important;font-size:.78rem}
+.dt2-pl .tit{background:#E9B6C8;color:#3A1426;text-align:center !important;font-size:.8rem;letter-spacing:.02em}
+.dt2-corte table{max-width:980px}
+.dt2-corte td.nota{text-align:left;color:#6E6268;font-size:.74rem;white-space:normal}
+.dt2-pl tr.pl td{background:#FFF6E8;color:#7A5A1E;font-size:.76rem;text-align:left}
+.dt2-pl tr.pl td:nth-child(2){text-align:right}
+.dt2-pl tr.ya td{color:#8A7F85}
 </style>"""
 
 
@@ -629,6 +648,70 @@ def html_planilla(d: pd.DataFrame, empresa: str, ultimos: int = 6) -> str:
                        f'{_e(("+" if var > 0 else "−") + dinero(abs(var), mon, 0)) if abs(var) >= 0.5 else ""}</td></tr>')
     filas.append("</table></div>")
     return "".join(filas)
+
+
+_SECCION_PLANILLA = {"ARCA": "ARCA", "DGR": "DGR", "Sindicatos": "SINDICATOS", "Municipalidad": "MUNICIPALIDAD"}
+
+
+def html_corte(d: pd.DataFrame, corte: str) -> str:
+    """Un corte como en la planilla: bloque VMR y bloque VM, con sus secciones, notas y TOTAL $ / TOTAL USD;
+    al lado, lo que cambió contra el corte anterior."""
+    cs = cortes(d)
+    if corte not in cs:
+        return ""
+    ant = cs[cs.index(corte) - 1] if cs.index(corte) > 0 else None
+    x = deuda(d)
+    prev = x[x["corte"] == ant] if ant else x.iloc[0:0]
+    x = x[x["corte"] == corte]
+
+    def antes(e: str, concepto: str) -> float | None:
+        if ant is None:
+            return None
+        v = prev[(prev["empresa"] == e) & (prev["concepto"].map(_norm) == _norm(concepto))]["_importe"]
+        return float(v.sum()) if len(v) else 0.0
+
+    def var_td(e: str, concepto: str, v: float, mon: str) -> str:
+        a = antes(e, concepto)
+        if a is None or abs(v - a) < 0.5:
+            return "<td></td>"
+        return (f'<td class="{"up" if v > a else "dn"}">{"+" if v > a else "−"}{_e(dinero(abs(v - a), mon, 0))}'
+                f'{"<small>nuevo</small>" if a == 0 else ""}</td>')
+
+    cab_var = f"vs {nombre_corte(ant)}" if ant else ""
+    partes = ['<div class="dt2-pl dt2-corte"><table>']
+    for e in EMPRESAS:
+        xe = x[x["empresa"] == e].sort_values("_orden", kind="mergesort")
+        if xe.empty:
+            continue
+        partes.append(f'<tr><th class="tit" colspan="4">DEUDA IMPOSITIVA VITAE {_e(EMPRESAS[e].upper())}</th></tr>'
+                      f'<tr><th>Concepto</th><th>{_e(nombre_corte_largo(corte))}</th><th>Nota</th><th>{_e(cab_var)}</th></tr>')
+        seccion = None
+        for _, r in xe.iterrows():
+            sec = _SECCION_PLANILLA.get(r["grupo"])
+            if sec and sec != seccion:
+                partes.append(f'<tr class="g"><td colspan="4">{sec}</td></tr>')
+            seccion = sec
+            v = float(r["_importe"])
+            partes.append(f'<tr><td>{_e(r["concepto"])}</td><td>{_e(dinero(v, r["moneda"])) if v else ""}</td>'
+                          f'<td class="nota">{_e(r["nota"])}</td>{var_td(e, r["concepto"], v, r["moneda"])}</tr>')
+        if ant is not None:  # lo que estaba en el corte anterior y ya no figura
+            for _, r in prev[prev["empresa"] == e].iterrows():
+                if r["_importe"] > 0.5 and not (xe["concepto"].map(_norm) == _norm(r["concepto"])).any():
+                    partes.append(f'<tr class="ya"><td>{_e(r["concepto"])}<small>ya no figura</small></td><td></td><td></td>'
+                                  f'<td class="dn">−{_e(dinero(r["_importe"], r["moneda"], 0))}</td></tr>')
+    t = totales(d).set_index("corte")
+    for mon, et in (("ARS", "TOTAL $"), ("USD", "TOTAL USD")):
+        v = float(t.loc[corte, mon])
+        a = float(t.loc[ant, mon]) if ant else None
+        dv = "" if a is None or abs(v - a) < 0.5 else (f'<td class="{"up" if v > a else "dn"}">{"+" if v > a else "−"}'
+                                                        f'{_e(dinero(abs(v - a), mon, 0))}</td>')
+        partes.append(f'<tr class="t"><td>{et}</td><td>{_e(dinero(v, mon))}</td><td></td>{dv or "<td></td>"}</tr>')
+        pl = t.loc[corte, f"Planilla {mon}"]
+        if pl is not None and not pd.isna(pl) and abs(float(pl) - v) > 0.004:
+            partes.append(f'<tr class="pl"><td>TOTAL que decía la planilla</td><td>{_e(dinero(float(pl), mon))}</td>'
+                          f'<td colspan="2">no sumaba {_e(dinero(v - float(pl), mon))}</td></tr>')
+    partes.append("</table></div>")
+    return "".join(partes)
 
 
 def render(st: Any, *, leer: Callable[[], pd.DataFrame], guardar: Callable[[pd.DataFrame], Any],
@@ -727,8 +810,16 @@ def _resumen(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
 
 
 def _planilla(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
-    n = len(cortes(d))
-    ult = st.segmented_control("Cortes", ["Últimos 3", "Últimos 6", "Todos"], default="Últimos 6", key="dt2_pl_n",
+    cs = cortes(d)
+    n = len(cs)
+    c1, c2 = st.columns([1.2, 1])
+    vista = c1.segmented_control("Vista", ["Por corte", "Cortes lado a lado"], default="Por corte", key="dt2_pl_v",
+                                 label_visibility="collapsed") or "Por corte"
+    if vista == "Por corte":
+        corte = c2.selectbox("Corte", cs[::-1], key="dt2_pl_c", format_func=nombre_corte_largo, label_visibility="collapsed")
+        st.markdown(html_corte(d, corte), unsafe_allow_html=True)
+        return
+    ult = c2.segmented_control("Cortes", ["Últimos 3", "Últimos 6", "Todos"], default="Últimos 6", key="dt2_pl_n",
                                label_visibility="collapsed") or "Últimos 6"
     k = {"Últimos 3": 3, "Últimos 6": 6, "Todos": n}[ult]
     for e in EMPRESAS:
@@ -745,17 +836,17 @@ def _planilla(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
 
 def _evolucion(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     t = totales(d)
+    eje = eje_fechas(list(t["corte"]))
     st.markdown("##### Deuda total en pesos por corte")
-    st.line_chart(t.set_index("Corte")[["ARS"]].rename(columns={"ARS": "Total $"}), height=240)
+    st.line_chart(pd.DataFrame({"Total $": t["ARS"].values}, index=eje), height=240)
     st.markdown("##### Por empresa")
-    st.bar_chart(t.set_index("Corte")[[f"ARS {e}" for e in EMPRESAS]].rename(
-        columns={f"ARS {e}": EMPRESAS[e] for e in EMPRESAS}), height=240, stack=True)
+    st.bar_chart(pd.DataFrame({EMPRESAS[e]: t[f"ARS {e}"].values for e in EMPRESAS}, index=eje), height=240, stack=True)
     st.markdown("##### Por grupo")
     filas = []
     for c in cortes(d):
         g = por_grupo(d, c)
-        filas.append({"Corte": nombre_corte(c), **dict(zip(g["Grupo"], g["Importe"]))})
-    pg = pd.DataFrame(filas).set_index("Corte").fillna(0.0)
+        filas.append(dict(zip(g["Grupo"], g["Importe"])))
+    pg = pd.DataFrame(filas, index=eje_fechas(cortes(d))).fillna(0.0)
     st.bar_chart(pg[[g_ for g_ in GRUPOS if g_ in pg.columns]], height=280, stack=True)
     vista = t.drop(columns=["corte"]).copy()
     cfg = {c: st.column_config.NumberColumn(c, format="$ %.2f") for c in vista.columns if c.startswith(("ARS", "Var ARS", "Planilla ARS"))}
@@ -764,7 +855,7 @@ def _evolucion(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     st.dataframe(vista, hide_index=True, use_container_width=True, column_config=cfg)
     if (t["USD"] > 0).any():
         st.markdown("##### En dólares")
-        st.bar_chart(t.set_index("Corte")[["USD"]], height=200)
+        st.bar_chart(pd.DataFrame({"USD": t["USD"].values}, index=eje), height=200)
 
 
 def _analisis(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
@@ -812,7 +903,7 @@ def _analisis(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     if pp["meses"]:
         st.caption(f"Con {dinero(pago, 'ARS', 0)} por mes (sin intereses nuevos) la deuda en pesos de hoy se cancela en "
                    f"{pp['meses']} meses: {nombre_corte_largo(pp['fin'])}.")
-        st.line_chart(pp["cronograma"].set_index("Mes")[["Queda"]], height=200)
+        st.line_chart(pp["cronograma"].set_index("_fecha")[["Queda"]], height=200)
     cp = control_planilla(d)
     st.markdown("##### Control de la planilla")
     if cp.empty:
@@ -866,36 +957,63 @@ def _editar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
             _guardar(st, ctx, borrar_corte(ctx["leer"](), corte), "Corte borrado.")
 
 
+def _vista_previa(st: Any, leidas: pd.DataFrame, d: pd.DataFrame) -> pd.DataFrame:
+    """Lo que se va a guardar: un renglón por corte (conceptos, totales y control) y cada corte como la planilla."""
+    dd = preparar(leidas.assign(importe=leidas["importe"].map(lambda v: f"{float(v):.2f}" if v else "")))
+    t = totales(dd)
+    estado = []
+    for _, r in t.iterrows():
+        pl = r["Planilla ARS"]
+        if pl is None or pd.isna(pl):
+            estado.append("sin TOTAL en la planilla")
+        elif abs(r["ARS"] - pl) < 0.995:
+            estado.append("coincide con la planilla")
+        else:
+            estado.append(f"la planilla no sumaba {dinero(r['ARS'] - pl)}")
+    vista = pd.DataFrame({
+        "Corte": [nombre_corte_largo(c) for c in t["corte"]],
+        "Conceptos VMR": [int(((dd["corte"] == c) & ~dd["_control"] & (dd["empresa"] == "VMR")).sum()) for c in t["corte"]],
+        "Conceptos VM": [int(((dd["corte"] == c) & ~dd["_control"] & (dd["empresa"] == "VM")).sum()) for c in t["corte"]],
+        "Total $ (suma)": t["ARS"], "Total USD": t["USD"], "TOTAL $ planilla": t["Planilla ARS"], "Control": estado,
+        "Ya estaba": ["sí" if c in set(cortes(d)) else "" for c in t["corte"]]})
+    st.dataframe(vista, hide_index=True, use_container_width=True,
+                 column_config={c: st.column_config.NumberColumn(c, format="%.2f")
+                                for c in ("Total $ (suma)", "Total USD", "TOTAL $ planilla")})
+    ver = st.selectbox("Ver cómo queda un corte", list(t["corte"])[::-1], key="dt2_imp_ver", format_func=nombre_corte_largo)
+    st.markdown(html_corte(dd, ver), unsafe_allow_html=True)
+    return t
+
+
 def _importar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
-    arch = st.file_uploader("Excel de la hoja «DEUDA TOTAL» (Archivo → Descargar → .xlsx)", type=["xlsx", "csv"],
-                            key="dt2_imp")
+    arch = st.file_uploader("Excel de la hoja «DEUDA TOTAL» (en Sheets: Archivo → Descargar → Microsoft Excel)",
+                            type=["xlsx", "csv"], key="dt2_imp")
     if arch is not None:
         try:
             leidas = leer_planilla(arch.getvalue(), arch.name)
         except Exception as exc:
-            st.error(f"No pude leer el archivo ({type(exc).__name__}).")
+            st.error(f"No pude leer el archivo ({type(exc).__name__}: {exc}).")
             leidas = pd.DataFrame()
         if leidas.empty:
-            st.warning("No encontré bloques «DEUDA IMPOSITIVA VITAE …» con su fecha.")
+            st.warning("No encontré bloques «DEUDA IMPOSITIVA VITAE MEDICINA REPRODUCTIVA / MEDICAL» con su fecha "
+                       "(«Hasta 31/7/25», «11/25»…). ¿Es la hoja DEUDA TOTAL?")
         else:
-            dd = preparar(leidas.assign(importe=leidas["importe"].map(lambda v: f"{v:.2f}")))
-            t = totales(dd)
-            vista = pd.DataFrame({"Corte": t["Corte"], "Conceptos": [int(((dd["corte"] == c) & ~dd["_control"]).sum()) for c in t["corte"]],
-                                  "Total $": t["ARS"], "Total USD": t["USD"], "TOTAL de la planilla $": t["Planilla ARS"]})
-            st.dataframe(vista, hide_index=True, use_container_width=True,
-                         column_config={c: st.column_config.NumberColumn(c, format="%.2f") for c in
-                                        ("Total $", "Total USD", "TOTAL de la planilla $")})
+            t = _vista_previa(st, leidas, d)
             ya = sorted(set(t["corte"]) & set(cortes(d)))
-            reemplazar = st.checkbox("Reemplazar los cortes que ya estaban", value=True, key="dt2_imp_r") if ya else True
+            reemplazar = st.checkbox("Reemplazar los cortes que ya estaban cargados", value=True, key="dt2_imp_r") if ya else True
             if st.button(f"Importar {len(t)} cortes", type="primary", key="dt2_imp_ok", icon=":material/upload:"):
                 nuevo, cs = importar(ctx["leer"](), leidas, reemplazar=reemplazar)
-                _guardar(st, ctx, nuevo, f"Importados {len(cs)} cortes.")
+                _guardar(st, ctx, nuevo, f"Importados {len(cs)} cortes." if cs else "No había cortes nuevos.")
     if ctx.get("leer_anterior") is not None:
         with st.expander("Traer lo cargado en la versión anterior del módulo"):
-            if st.button("Traer", key="dt2_ant"):
+            if st.button("Buscar", key="dt2_ant"):
+                st.session_state["dt2_ant_ver"] = True
+            if st.session_state.get("dt2_ant_ver"):
                 ant = ctx["leer_anterior"]()
                 if ant is None or ant.empty:
                     st.info("No hay datos en la versión anterior.")
                 else:
-                    nuevo, cs = importar(ctx["leer"](), ant, reemplazar=False)
-                    _guardar(st, ctx, nuevo, f"Traídos {len(cs)} cortes de la versión anterior.")
+                    t = _vista_previa(st, ant, d)
+                    if st.button(f"Traer {len(t)} cortes", type="primary", key="dt2_ant_ok"):
+                        st.session_state.pop("dt2_ant_ver", None)
+                        nuevo, cs = importar(ctx["leer"](), ant, reemplazar=False)
+                        _guardar(st, ctx, nuevo, f"Traídos {len(cs)} cortes de la versión anterior.")

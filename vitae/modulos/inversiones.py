@@ -747,7 +747,10 @@ def _render_proyeccion(st: Any, inv: pd.DataFrame, mov: pd.DataFrame, ctx: dict[
                    ("Capital a devolver", dinero(p["Capital a devolver"].sum(), mon, 0), "", ""),
                    ("Mes más pesado", dinero(p["Total"].max(), mon, 0),
                     _mes(p.loc[p["Total"].idxmax(), "_mes"]) if p.loc[p["Total"].idxmax(), "_mes"] else "atrasado", "")])
-        st.bar_chart(p.set_index("Mes")[["Intereses", "Capital a devolver"]], height=260, stack=True)
+        graf = p[p["_mes"] != ""]
+        st.bar_chart(pd.DataFrame(graf[["Intereses", "Capital a devolver"]].values, columns=["Intereses", "Capital a devolver"],
+                                  index=pd.DatetimeIndex([pd.Period(x, freq="M").to_timestamp() for x in graf["_mes"]],
+                                                         name="Mes")), height=260, stack=True)
         vista = p.drop(columns=["_mes"]).copy()
         vista["Mes"] = [_mes(x) if x != "Atrasado" else x for x in vista["Mes"]]
         fmt = "US$ %.2f" if mon == "USD" else "$ %.2f"

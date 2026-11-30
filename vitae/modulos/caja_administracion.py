@@ -922,7 +922,9 @@ def _render_analisis(st: Any, d: pd.DataFrame, hoy: date) -> None:
                ("Últimos 12 meses", dinero(p["12"]), "promedio por mes"),
                ("Últimos 6 meses", dinero(p["6"]), "promedio por mes"),
                ("Mejor mes", dinero(m["Total en pesos"].max()), nombre_mes_es(m.loc[m["Total en pesos"].idxmax(), "_mes"]))])
-    st.bar_chart(m.set_index("Mes")[["Total en pesos"]], height=260)
+    st.bar_chart(pd.DataFrame({"Total en pesos": m["Total en pesos"].values},
+                              index=pd.DatetimeIndex([pd.Period(x, freq="M").to_timestamp() for x in m["_mes"]], name="Mes")),
+                 height=260)
     vista = m.drop(columns=["_mes"]).iloc[::-1].copy()
     vista["Mes"] = vista["Mes"].map(nombre_mes_es)
     cfg = {c: st.column_config.NumberColumn(c, format="$ %.2f") for c in ("Pesos", "Dólares en pesos", "Total en pesos")}
