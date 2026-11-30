@@ -62,14 +62,17 @@ MEDIOS = ["Transferencia", "Efectivo", "Cheque", "Otro"]
 PORCENTAJE_DEFECTO = 5.0
 PROFESIONALES_INICIALES = ["Dr. Adrián Char", "Dra. Graciela Soler"]
 # El % del facturador corre desde las facturas de esa fecha (antes no se cobra). Se cambia en «Profesionales».
-PORCENTAJE_DESDE_INICIAL = {"Dra. Graciela Soler": "2026-12-01"}
+# Desde qué facturas corre el % del facturador (lo dijo Ramiro; después se edita en Profesionales). Char: desde
+# feb-2024 (el histórico de ARCA de antes queda sólo para análisis); Soler: desde 01/12/2026.
+PORCENTAJE_DESDE_INICIAL = {"Dra. Graciela Soler": "2026-12-01", "Dr. Adrián Char": "2024-02-01"}
 
 COL_FACTURAS = ["id", "profesional", "canal", "periodo", "fecha", "numero", "detalle", "importe", "porcentaje",
                 "estado", "fecha_cobro", "observaciones", "creado_en", "codigo", "obra_social", "valor", "cantidad",
                 "arca_id", "receptor", "cms_nro", "prestacion", "liquidacion", "liquidado"]
 CMS = "CMS"
 COL_PAGOS = ["id", "profesional", "fecha", "importe", "medio", "periodo", "comprobante", "observaciones", "creado_en"]
-COL_PROFESIONALES = ["id", "nombre", "cuit", "porcentaje", "activo", "observaciones", "porcentaje_desde", "matricula"]
+COL_PROFESIONALES = ["id", "nombre", "cuit", "porcentaje", "activo", "observaciones", "porcentaje_desde", "matricula",
+                     "desde_ajustado"]
 COL_ARCA = ["profesional", "id", "sentido", "fecha", "tipo_codigo", "tipo", "punto_venta", "numero", "numero_hasta",
             "cae", "cuit", "doc_tipo", "doc_numero", "contraparte", "moneda", "tipo_cambio", "neto_gravado",
             "no_gravado", "exento", "otros_tributos", "iva", "total", "origen", "importado_el", "importado_por"]
@@ -172,16 +175,18 @@ def normalizar(df: pd.DataFrame | None, tabla: str) -> pd.DataFrame:
 
 
 def profesionales(df: pd.DataFrame | None) -> pd.DataFrame:
-    tenia_desde = isinstance(df, pd.DataFrame) and any(str(c).strip().lower() == "porcentaje_desde" for c in df.columns)
     x = normalizar(df, TABLA_PROFESIONALES)
     if x.empty:
         x = pd.DataFrame([{"id": nuevo_id("PR"), "nombre": n, "cuit": "", "porcentaje": str(PORCENTAJE_DEFECTO),
                            "activo": "true", "observaciones": ""} for n in PROFESIONALES_INICIALES])
         x = normalizar(x, TABLA_PROFESIONALES)
-    if not tenia_desde:  # la primera vez: la fecha desde la que corre el % (después se edita en Profesionales)
-        for i, n in x["nombre"].items():
-            if n in PORCENTAJE_DESDE_INICIAL and not x.at[i, "porcentaje_desde"]:
+    # Una sola vez por profesional (``desde_ajustado``): la fecha inicial, si no tenía; si después la borran a
+    # mano en Profesionales, queda borrada.
+    for i, n in x["nombre"].items():
+        if n in PORCENTAJE_DESDE_INICIAL and not x.at[i, "desde_ajustado"]:
+            if not x.at[i, "porcentaje_desde"]:
                 x.at[i, "porcentaje_desde"] = PORCENTAJE_DESDE_INICIAL[n]
+            x.at[i, "desde_ajustado"] = "1"
     return x
 
 
@@ -646,7 +651,8 @@ def render(st: Any, almacen: Almacen, hoy: date | None = None) -> None:
         nuevo, n = pro.vincular_automatico(almacen, prof)
         if n:
             almacen.guardar(TABLA_FACTURAS, nuevo)
-            st.success(f"{n} factura(s) de ARCA a OSPE / OSDE vinculadas solas.")
+            st.success(f"OSPE / OSDE: {n} factura(s) de ARCA actualizadas solas (las de más de "
+                       f"{ATRASO_DIAS} días, como cobradas).")
     except Exception:
         pass
     fac = preparar_facturas(almacen.leer(TABLA_FACTURAS), prof, hoy)
@@ -930,7 +936,8 @@ def _render_profesionales(st: Any, almacen: Almacen, prof: pd.DataFrame) -> None
     vista = pd.DataFrame({"id": prof["id"], "nombre": prof["nombre"], "cuit": prof["cuit"], "matricula": prof["matricula"],
                           "porcentaje": prof["porcentaje"].map(_pct),
                           "porcentaje_desde": pd.to_datetime(prof["porcentaje_desde"], errors="coerce").dt.date,
-                          "activo": prof["activo"].map(_activo), "observaciones": prof["observaciones"]})
+                          "activo": prof["activo"].map(_activo), "observaciones": prof["observaciones"],
+                          "desde_ajustado": prof["desde_ajustado"]})
     cc = st.column_config
     editada = st.data_editor(
         vista, key="fm_prof_editor", hide_index=True, use_container_width=True, num_rows="dynamic",

@@ -233,14 +233,36 @@ def pasar_emitidas(fac_raw: pd.DataFrame | None, a: pd.DataFrame, prof: pd.DataF
     return pd.concat([x, pd.DataFrame(filas)], ignore_index=True), len(filas)
 
 
+HISTORICA = "Cobrada (histórico de ARCA)"
+
+
+def cobradas_historicas(raw: pd.DataFrame | None) -> tuple[pd.DataFrame, int]:
+    """Lo que ARCA trae de OSPE / OSDE no dice si se cobró. Una factura que se vinculó cuando ya tenía más de
+    ``ATRASO_DIAS`` días (el histórico que se sube de una vez) se toma como cobrada, sin fecha de cobro; lo
+    reciente queda pendiente y se marca a mano. Si alguna no la pagaron: «Reclamar»."""
+    x = fm.normalizar(raw, fm.TABLA_FACTURAS)
+    f = pd.to_datetime(x["fecha"], errors="coerce")
+    c = pd.to_datetime(x["creado_en"].str[:10], errors="coerce")
+    sel = ((x["arca_id"] != "") & x["canal"].isin(AUTOMATICOS) & x["estado"].str.lower().str.startswith("pendiente")
+           & f.notna() & c.notna() & ((c - f).dt.days >= fm.ATRASO_DIAS) & ~x["observaciones"].str.contains("histórico"))
+    if sel.any():
+        x.loc[sel, "estado"] = "Cobrada"
+        x.loc[sel, "fecha_cobro"] = ""
+        x.loc[sel, "observaciones"] = [(o + " · " if o else "") + HISTORICA for o in x.loc[sel, "observaciones"]]
+    return x, int(sel.sum())
+
+
 def vincular_automatico(almacen: Any, prof: pd.DataFrame) -> tuple[pd.DataFrame | None, int]:
     """Pasa solas a Facturas las emitidas en ARCA a OSPE y OSDE que todavía no están (de cualquier
-    profesional: también las de la Dra. Soler cuando se suban)."""
+    profesional: también las de la Dra. Soler cuando se suban); el histórico queda cobrado
+    (``cobradas_historicas``). → (pestaña nueva, facturas nuevas o corregidas)."""
     a = preparar_arca(almacen.leer(fm.TABLA_ARCA))
     if a.empty:
         return None, 0
-    return pasar_emitidas(almacen.leer(fm.TABLA_FACTURAS), a, prof, canales=AUTOMATICOS,
-                          mapa=mapa_receptores(almacen.leer(fm.TABLA_RECEPTORES)))
+    nuevo, n = pasar_emitidas(almacen.leer(fm.TABLA_FACTURAS), a, prof, canales=AUTOMATICOS,
+                              mapa=mapa_receptores(almacen.leer(fm.TABLA_RECEPTORES)))
+    nuevo, h = cobradas_historicas(nuevo)
+    return nuevo, n + h
 
 
 def receptores(a: pd.DataFrame, mapa: dict[str, str]) -> pd.DataFrame:
