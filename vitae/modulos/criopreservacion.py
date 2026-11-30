@@ -1133,6 +1133,49 @@ def anular_mov(mov: pd.DataFrame | None, caja: pd.DataFrame | None, caja_hist: p
     return out
 
 
+def puede_anular(m: pd.Series | dict[str, Any], usuario: str, es_admin: bool) -> bool:
+    """Los administradores anulan cualquier carga; los demás, las que cargaron ellos."""
+    return bool(es_admin) or (_txt(m.get("usuario")).lower() == _txt(usuario).lower() and _txt(usuario) != "")
+
+
+def eliminar_crio(raw: pd.DataFrame | None, mov: pd.DataFrame | None, caja: pd.DataFrame | None,
+                  caja_hist: pd.DataFrame | None, id_: str, motivo: str, *, usuario: str) -> dict[str, Any]:
+    """Crio cargada por error: sale de la planilla; su historia queda anulada (con el motivo) y los cobros en
+    efectivo se anulan en Caja Administración. Queda una marca para que la carga automática no la vuelva a crear."""
+    from vitae.modulos import caja_administracion as ca
+
+    out: dict[str, Any] = {"raw": None, "mov": None, "caja": None, "caja_hist": None, "error": ""}
+    if not _txt(motivo):
+        out["error"] = "Escribí el motivo (por ejemplo, «cargada dos veces»)."
+        return out
+    x = normalizar(raw)
+    idx = x.index[x["id"] == id_]
+    if not len(idx):
+        out["error"] = "No encontré la crio."
+        return out
+    f = x.loc[idx[0]]
+    m = normalizar_mov(mov)
+    activos = m.index[(m["registro_id"] == id_) & (m["estado"] != ANULADO)]
+    c2, h2 = caja, caja_hist
+    for i in activos:
+        if m.at[i, "caja_id"]:
+            c2, h2, err = ca.anular(c2, h2, m.at[i, "caja_id"], f"Crio eliminada en Criopreservación: {motivo}",
+                                    usuario=usuario)
+            if err:
+                out["error"] = f"No pude anular el recibo en Caja Administración: {err}"
+                return out
+            out["caja"], out["caja_hist"] = c2, h2
+        m.at[i, "estado"], m.at[i, "anulado_por"], m.at[i, "anulado_el"] = ANULADO, usuario, _ahora()
+        m.at[i, "motivo_anulacion"] = f"Crio eliminada: {_txt(motivo)}"
+    resumen = f"{f['tipo']} de {f['paciente']} ({fmt_fecha(f['fecha_crio'])}, {f['cantidad'] or '?'})"
+    marca = _mov(id_, NOTA, usuario, detalle=f"Crio eliminada por error de carga · {resumen} · {_txt(motivo)}")
+    marca.update({"estado": ANULADO, "anulado_por": usuario, "anulado_el": _ahora(), "motivo_anulacion": _txt(motivo),
+                  "ref": f["ref"]})
+    out["mov"] = _con(m, [marca])
+    out["raw"] = x.drop(index=idx[0]).reset_index(drop=True)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Cobros de crio que están en Caja Administración (cargados ahí o importados del Excel de recibos)
 # ---------------------------------------------------------------------------
@@ -2264,6 +2307,33 @@ def _ficha(st: Any, d: pd.DataFrame, f: pd.Series, ctx: dict[str, Any]) -> None:
         _documentos(st, f, mv, ctx)
     with tabs[5]:
         _editar(st, f, ctx)
+        _eliminar(st, f, mv, ctx)
+
+
+def _eliminar(st: Any, f: pd.Series, mv: pd.DataFrame, ctx: dict[str, Any]) -> None:
+    """Borrar una crio cargada por error (administradores, o quien la cargó)."""
+    if not (ctx["es_admin"] or (_txt(f.get("creado_por")).lower() == ctx["usuario"].lower() and ctx["usuario"])):
+        return
+    k = f"cr_del_{f['id']}"
+    with st.expander("Eliminar esta crio (cargada por error)", icon=":material/delete:"):
+        activos = mv[(mv["estado"] != ANULADO) & mv["tipo"].isin([PAGO, COBERTURA, *USOS])]
+        if len(activos):
+            st.warning(f"Tiene {len(activos)} pago(s) / uso(s) cargados: se anulan también"
+                       + (" (y los recibos en Caja Administración)." if (activos["caja_id"] != "").any() else "."))
+        motivo = st.text_input("Motivo", key=f"{k}_mot", placeholder="Cargada dos veces, paciente equivocada…")
+        ok = st.checkbox("Sí, eliminarla", key=f"{k}_chk")
+        if st.button("Eliminar", type="primary", icon=":material/delete:", key=f"{k}_ok", disabled=not ok):
+            from vitae.modulos import caja_administracion as ca
+
+            res = eliminar_crio(ctx["leer"](TABLA), ctx["raw_mov"], ctx["leer"](ca.TABLA), ctx["leer"](ca.TABLA_HISTORIAL),
+                                f["id"], motivo, usuario=ctx["usuario"])
+            if res["error"]:
+                st.error(res["error"])
+                return
+            ctx = {**ctx, "dialogo_id": None}
+            st.session_state.pop("cr_ficha", None)
+            _guardar(st, ctx, [(ca.TABLA, res["caja"]), (ca.TABLA_HISTORIAL, res["caja_hist"]), (TABLA_MOV, res["mov"]),
+                               (TABLA, res["raw"])], f"Crio de {f['paciente']} eliminada.")
 
 
 def _documentos(st: Any, f: pd.Series, mv: pd.DataFrame, ctx: dict[str, Any]) -> None:
@@ -2719,13 +2789,14 @@ def _historia(st: Any, f: pd.Series, mv: pd.DataFrame, ctx: dict[str, Any]) -> N
     con_recibo = activos[activos["caja_id"] != ""]
     for _, m in con_recibo.iterrows():
         _boton_recibo(st, m, ctx, key=f"cr_hi_rec_{m['id']}")
-    anulables = activos[activos["tipo"] != NOTA]
-    if ctx["es_admin"] and len(anulables):
-        with st.expander("Anular un movimiento"):
+    anulables = activos[[puede_anular(r, ctx["usuario"], ctx["es_admin"]) for r in activos.to_dict("records")]]
+    if len(anulables):
+        with st.expander("Anular una carga equivocada"):
             opciones = list(anulables["id"])
             et = {i: f"{fmt_fecha(fe)} · {t} {('· ' + dinero(numero(im), mo)) if numero(im) else ''}"
-                  for i, fe, t, im, mo in zip(anulables["id"], anulables["fecha"], anulables["tipo"],
-                                              anulables["importe"], anulables["moneda"])}
+                     + (f" · {_txt(de)[:40]}" if t == NOTA and de else "")
+                  for i, fe, t, im, mo, de in zip(anulables["id"], anulables["fecha"], anulables["tipo"],
+                                                  anulables["importe"], anulables["moneda"], anulables["detalle"])}
             mid = st.selectbox("Movimiento", opciones, format_func=lambda i: et[i], key=f"cr_an_{f['id']}")
             mot = st.text_input("Motivo", key=f"cr_an_m_{f['id']}")
             if st.button("Anular", key=f"cr_an_ok_{f['id']}"):
