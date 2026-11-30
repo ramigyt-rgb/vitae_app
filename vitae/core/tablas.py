@@ -127,7 +127,7 @@ MODULES: Dict[str, Dict[str, Any]] = {
         "empresa": "VMR",
         "tipo": "caja_administracion",
         "descripcion": "Caja en efectivo de recepción de VMR (la manejan las administrativas): ingresos de pacientes "
-                       "con recibo (numero_recibo), egresos y rendiciones de dinero a Ramiro (tipo). Pesos y dólares "
+                       "con recibo (numero_recibo) y rendiciones de dinero a Ramiro, que son la única salida (tipo). Pesos y dólares "
                        "por separado (moneda; cotizacion = la del día para los dólares). historico=true son ingresos "
                        "viejos importados del Excel: sirven para el análisis mes a mes pero NO para el saldo. "
                        "estado Anulado no cuenta. Una rendición confirmada ya está sumada en Caja VMR Efectivo: no "
