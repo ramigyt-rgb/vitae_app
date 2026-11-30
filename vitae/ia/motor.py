@@ -44,7 +44,7 @@ TABLA_CONOCIMIENTO = "ia_conocimiento"
 _TABLAS_PROHIBIDAS = {"usuarios_vitae", "vitae_accesos", "pacientes", "pacientes_accesos", "mamografia",
                       "fm_facturas", "fm_pagos", "fm_profesionales", "fm_arca", "fm_adjuntos", "fm_adjuntos_datos", "fm_receptores",
                "criopreservacion", "crio_movimientos", "crio_tarifas", "crio_mensajes", "crio_protocolo",
-               "foja_quirurgica", "foja_hojas", "foja_profesionales", "foja_firmas", "foja_historial", "foja_archivos", "foja_archivos_datos"}  # foja_*: historia clínica de la cirugía  # fm_*: Facturación Médicos (del profesional)  # mamografia: nombres de pacientes
+               "foja_quirurgica", "foja_hojas", "foja_profesionales", "foja_historial", "foja_archivos", "foja_archivos_datos"}  # foja_*: historia clínica de la cirugía  # fm_*: Facturación Médicos (del profesional)  # mamografia: nombres de pacientes
 # Pestañas adicionales útiles fuera de MODULES.
 _TABLAS_EXTRA = {"Farmacia · movimientos": "farmacia_movimientos", "Gine Vitae · formularios web": "gine_vitae_formularios"}
 _MODULO_DE_EXTRA = {"Farmacia · movimientos": "Farmacia", "Gine Vitae · formularios web": "Gine Vitae"}

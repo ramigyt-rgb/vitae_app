@@ -14,7 +14,6 @@ xlrd>=2.0.1  # .xls viejos (Pacientes)
 # PDF (cierre mensual de Facturación, Foja Quirúrgica)
 reportlab>=4.0
 pypdf>=5.1
-cryptography>=42  # Foja Quirúrgica: leer el certificado de la firma digital
 
 # Google Sheets (base de datos)
 gspread

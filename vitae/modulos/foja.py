@@ -1,20 +1,15 @@
 """Foja Quirúrgica (VM): lógica, sin pantalla.
 
 - Una **foja** por cirugía (normalmente sale de un turno de la Agenda Quirófano), con número correlativo por año
-  (``2026-0001``), el equipo (cirujano, ayudante, anestesista, instrumentadora, circulante, enfermería) y los datos
-  del paciente, que se cargan una vez y van a todas las hojas.
-- Cada **hoja** (``foja_hojas.HOJAS``) la completa el rol que corresponde. Estados: Borrador → Confirmada (queda
-  bloqueada, lista para firmar) → Firmada. También «No corresponde» (con motivo).
-- **Firma digital certificada** (Ley 25.506): la app arma un PDF con las hojas confirmadas de un profesional (un
-  «lote»), el profesional lo firma con su firma digital (Plataforma de Firma Digital Remota, firmar.gob.ar, o token)
-  y lo sube. La app controla que el PDF tenga firma digital, que el firmante sea ese profesional (CUIL) y que sea el
-  mismo documento que se armó (los firmadores agregan la firma al final del archivo, así que el original tiene que
-  estar intacto al principio). La validación criptográfica completa la hace el verificador oficial; acá se guarda el
-  PDF firmado tal cual.
-- Las hojas que firma el paciente en papel (consentimiento, certificación de internación) se imprimen y se sube el
-  escaneo.
-- **Historia clínica** (Ley 26.529): nada se borra; lo confirmado no se edita (se reabre con motivo, si no está
-  firmado) y cada cambio queda en ``foja_historial``. Lo firmado sólo se puede anular con motivo (queda el PDF).
+  (``2026-0001``), el equipo (cirujano, ayudante, anestesista, instrumentadora, circulante) y los datos del paciente.
+- Cuatro **partes** (``foja_hojas.PARTES``): historia clínica y protocolo quirúrgico (las completa el cirujano),
+  foja preanestésica y anestésica (el anestesista). Estados: Borrador → Confirmada (bloqueada). También «No
+  corresponde» (p. ej. anestesia local sin anestesista).
+- **Firma y sello**: un administrador carga una vez la imagen de cada profesional; cuando su parte está confirmada,
+  la firma aparece sola en el PDF.
+- Se imprime en una sola hoja doble faz (cirujano / anestesista) o cada parte por separado.
+- Historia clínica (Ley 26.529): nada se borra; lo confirmado se reabre con motivo y todo queda en
+  ``foja_historial``.
 
 Datos de salud: ninguna pestaña ``foja_*`` la lee la IA.
 """
@@ -36,34 +31,30 @@ from vitae.modulos import foja_hojas as fh
 TABLA = "foja_quirurgica"
 T_HOJAS = "foja_hojas"
 T_PROF = "foja_profesionales"
-T_FIRMAS = "foja_firmas"
 T_HIST = "foja_historial"
 T_ARCH = "foja_archivos"
 T_ARCH_DATOS = "foja_archivos_datos"
-TABLAS = [TABLA, T_HOJAS, T_PROF, T_FIRMAS, T_HIST, T_ARCH, T_ARCH_DATOS]
+TABLAS = [TABLA, T_HOJAS, T_PROF, T_HIST, T_ARCH, T_ARCH_DATOS]
 MODULO = "Foja Quirúrgica"
 
 COLUMNAS: dict[str, list[str]] = {
     TABLA: ["id", "numero", "fecha", "hora", "sala", "turno_ref", "paciente", "dni", "obra_social", "procedimiento",
             "tipo_anestesia", "medico_agenda", "anestesista_agenda", "cirujano", "ayudante", "anestesista",
-            "instrumentadora", "circulante", "enfermeria", "paciente_datos", "facturada_el", "factura_nota",
+            "instrumentadora", "circulante", "paciente_datos", "facturada_el", "factura_nota",
             "anulada_motivo", "creado_por", "creado_el", "actualizado_el"],
     T_HOJAS: ["id", "foja_id", "hoja", "datos", "estado", "responsable", "actualizado_por", "actualizado_el",
-              "confirmado_por", "confirmado_el", "huella", "firma_id", "escaneo_id", "motivo"],
-    T_PROF: ["id", "nombre", "rol", "matricula", "especialidad", "cuil", "usuario", "activo"],
-    T_FIRMAS: ["id", "profesional", "hojas", "estado", "creado_por", "creado_el", "original_id", "original_huella",
-               "original_largo", "archivo_id", "firmante", "cuil_firmante", "emisor", "firmado_el", "verificacion",
-               "subido_por", "subido_el"],
+              "confirmado_por", "confirmado_el", "huella", "motivo"],
+    T_PROF: ["id", "nombre", "rol", "matricula", "especialidad", "usuario", "firma_id", "activo"],
     T_HIST: ["fecha", "usuario", "foja_id", "hoja", "accion", "detalle"],
     T_ARCH: ["id", "foja_id", "ref", "tipo", "nombre", "mime", "tamano", "huella", "desde", "hasta", "comprimido",
              "subido_por", "subido_el"],
 }
 
-BORRADOR, CONFIRMADA, FIRMADA, NO_CORRESPONDE = "Borrador", "Confirmada", "Firmada", "No corresponde"
-SIN_EMPEZAR = "Sin empezar"
-EN_CURSO, COMPLETA, FIRMADA_FOJA, FACTURADA, ANULADA = "En curso", "Completa", "Firmada", "Facturada", "Anulada"
-ESTADOS_FOJA = [EN_CURSO, COMPLETA, FIRMADA_FOJA, FACTURADA, ANULADA]
+BORRADOR, CONFIRMADA, NO_CORRESPONDE, SIN_EMPEZAR = "Borrador", "Confirmada", "No corresponde", "Sin empezar"
+EN_CURSO, COMPLETA, FACTURADA, ANULADA = "En curso", "Completa", "Facturada", "Anulada"
+ESTADOS_FOJA = [EN_CURSO, COMPLETA, FACTURADA, ANULADA]
 MAX_JSON = 45_000  # una celda de Google Sheets acepta 50.000 caracteres
+_CLAVE_ROL = {fh.CIRUJANO: "cirujano", fh.ANESTESISTA: "anestesista"}
 
 
 class ErrorFoja(Exception):
@@ -322,16 +313,15 @@ def guardar_profesional(alm: Any, datos: dict[str, Any], usuario: str) -> str:
         raise ErrorFoja("Falta el nombre.")
     if _txt(datos.get("rol")) not in fh.ROLES:
         raise ErrorFoja("Elegí el rol.")
-    cuil = solo_digitos(datos.get("cuil"))
-    if cuil and len(cuil) != 11:
-        raise ErrorFoja("El CUIL tiene que tener 11 números.")
     df = profesionales(alm)
     pid = _txt(datos.get("id")) or nuevo_id("P")
     u = _txt(datos.get("usuario")).lower()
     if u and len(df[(df["usuario"].str.lower() == u) & (df["id"] != pid)]):
         raise ErrorFoja(f"El usuario «{u}» ya está asignado a otro profesional.")
+    previo = df[df["id"] == pid]
     fila = {"id": pid, "nombre": nombre, "rol": datos["rol"], "matricula": _txt(datos.get("matricula")),
-            "especialidad": _txt(datos.get("especialidad")), "cuil": cuil, "usuario": u,
+            "especialidad": _txt(datos.get("especialidad")), "usuario": u,
+            "firma_id": previo.iloc[0]["firma_id"] if len(previo) else "",
             "activo": "No" if str(datos.get("activo", "Sí")) in ("No", "False", "false") else "Sí"}
     df = df[df["id"] != pid]
     alm.guardar(T_PROF, pd.concat([df, pd.DataFrame([fila])], ignore_index=True))
@@ -371,7 +361,7 @@ class Contexto:
         return self.es_admin or self.rol == fh.ADMINISTRACION
 
     def ve_foja(self, foja: dict[str, Any]) -> bool:
-        if self.administra or self.rol in (fh.INSTRUMENTADORA, fh.CIRCULANTE, fh.ENFERMERIA):
+        if self.administra or self.rol in (fh.INSTRUMENTADORA, fh.CIRCULANTE):
             return True
         if self.rol == fh.CIRUJANO:
             return self.pid in (foja.get("cirujano"), foja.get("ayudante"))
@@ -379,18 +369,18 @@ class Contexto:
             return self.pid == foja.get("anestesista")
         return False
 
+    def _cerrada(self, foja: dict[str, Any]) -> bool:
+        return bool(_txt(foja.get("anulada_motivo")) or _txt(foja.get("facturada_el")))
+
     def edita_hoja(self, foja: dict[str, Any], hoja_k: str) -> bool:
-        if _txt(foja.get("anulada_motivo")) or _txt(foja.get("facturada_el")):
+        if self._cerrada(foja):
             return False
         if self.es_admin:
             return True
-        rol = fh.hoja(hoja_k)["rol"]
-        if rol == fh.ADMINISTRACION:
-            return self.rol in (fh.ADMINISTRACION, fh.CIRUJANO) and self.ve_foja(foja)
-        return self.rol == rol and self.ve_foja(foja)
+        return self.rol == fh.parte(hoja_k)["rol"] and self.ve_foja(foja)
 
     def edita_paciente(self, foja: dict[str, Any]) -> bool:
-        if _txt(foja.get("anulada_motivo")) or _txt(foja.get("facturada_el")):
+        if self._cerrada(foja):
             return False
         return self.administra or (self.rol == fh.CIRUJANO and self.ve_foja(foja))
 
@@ -479,7 +469,7 @@ def crear_foja(alm: Any, ctx: Contexto, turno: dict[str, Any] | None = None, **e
         "medico_agenda": _txt(t.get("medico")), "anestesista_agenda": _txt(t.get("anestesista")),
         "cirujano": cir, "anestesista": ane,
         "instrumentadora": _txt(t.get("instrumentadora_id")), "circulante": _txt(t.get("circulante_id")),
-        "enfermeria": _txt(t.get("enfermeria_id")), "ayudante": _txt(t.get("ayudante_id")),
+        "ayudante": _txt(t.get("ayudante_id")),
         "paciente_datos": volcar_json({k: v for k, v in pdatos.items() if v}),
         "creado_por": ctx.usuario, "creado_el": ahora(), "actualizado_el": ahora(),
     })
@@ -587,9 +577,7 @@ def hojas_de(alm: Any, foja_id: str) -> dict[str, dict[str, Any]]:
     return {r["hoja"]: r for r in df.to_dict("records")}
 
 
-def estado_hoja(fila: dict[str, Any] | None, hoja_k: str) -> str:
-    if hoja_k == "caratula":
-        return FIRMADA if fila is None else _txt(fila.get("estado")) or FIRMADA
+def estado_hoja(fila: dict[str, Any] | None, hoja_k: str = "") -> str:
     if not fila:
         return SIN_EMPEZAR
     return _txt(fila.get("estado")) or BORRADOR
@@ -614,15 +602,13 @@ def datos_iniciales(alm: Any, f: dict[str, Any], hoja_k: str) -> dict[str, Any]:
     pac = paciente_datos(f)
     profs = profesionales(alm)
     out: dict[str, Any] = {}
-    for c in fh.campos_que_guardan(fh.hoja(hoja_k)):
+    for c in fh.campos_que_guardan(fh.parte(hoja_k)):
         if c.get("de"):
             v = resolver(c["de"], f, pac, profs)
             if _txt(v):
                 out[c["k"]] = v
         elif c.get("def"):
             out[c["k"]] = c["def"]
-    if hoja_k == "anestesia":
-        out.setdefault("med_preanestesica", [])
     return out
 
 
@@ -657,10 +643,9 @@ def _valor_limpio(c: dict[str, Any], v: Any) -> Any:
             fila = {col["k"]: _valor_limpio(col, (r or {}).get(col["k"])) for col in c["cols"]}
             if any(_txt(x) for x in fila.values()):
                 filas.append(fila)
+        if any(col["k"] == "hora" for col in c["cols"]):
+            filas.sort(key=lambda r: r.get("hora") or "99:99")
         return filas
-    if t == "checks":
-        validos = {k for k, *_ in fh.items_checklist()}
-        return {k: x for k, x in dict(v or {}).items() if k in validos and x in fh.CHECK_OPCIONES}
     return _txt(v)
 
 
@@ -676,20 +661,10 @@ def limpiar_valores(campos: Iterable[dict[str, Any]], datos: dict[str, Any]) -> 
 
 
 def faltantes(hoja_k: str, datos: dict[str, Any]) -> list[str]:
-    """Lo mínimo para confirmar una hoja."""
-    h = fh.hoja(hoja_k)
-    out = [c["l"] for c in fh.campos_que_guardan(h) if c.get("obligatorio") and not datos.get(c["k"])]
-    if hoja_k == "checklist":
-        marcados = datos.get("verificacion") or {}
-        sin = [it for k, _, _, it in fh.items_checklist() if k not in marcados]
-        if sin:
-            out.append(f"{len(sin)} ítem(s) del listado sin marcar")
-    if hoja_k == "anestesia" and not datos.get("signos"):
-        out.append("Signos vitales")
-    if hoja_k == "enfermeria" and not datos.get("notas"):
-        out.append("Al menos un registro de enfermería")
-    if hoja_k == "indicaciones" and not datos.get("indicaciones"):
-        out.append("Al menos una indicación")
+    """Lo mínimo para confirmar una parte."""
+    out = [c["l"] for c in fh.campos_que_guardan(fh.parte(hoja_k)) if c.get("obligatorio") and not datos.get(c["k"])]
+    if hoja_k == "anestesia" and not datos.get("tecnicas"):
+        out.append("Técnica")
     return out
 
 
@@ -700,24 +675,31 @@ def _fila_hoja(f: dict[str, Any], hoja_k: str, previa: dict[str, Any] | None) ->
     return fila
 
 
+def responsable_de(ctx: Contexto, f: dict[str, Any], hoja_k: str) -> str:
+    """Quién firma la parte: el profesional que la confirma si es del rol; si no (un administrador), el del equipo."""
+    rol = fh.parte(hoja_k)["rol"]
+    if ctx.prof and ctx.rol == rol:
+        return ctx.pid
+    return _txt(f.get(_CLAVE_ROL.get(rol, "")))
+
+
 def guardar_hoja(alm: Any, ctx: Contexto, foja_id: str, hoja_k: str, datos: dict[str, Any], *,
                  confirmar: bool = False, version: str | None = None) -> dict[str, Any]:
-    """Guarda el borrador (y si ``confirmar``, la bloquea lista para firmar). ``version``: el ``actualizado_el``
-    que tenía la hoja al abrirla (si otro la guardó después, no se pisa)."""
+    """Guarda el borrador (y si ``confirmar``, la bloquea). ``version``: el ``actualizado_el`` que tenía la parte al
+    abrirla (si otro la guardó después, no se pisa)."""
     f = foja(alm, foja_id)
     if not f:
         raise ErrorFoja("No encontré la foja.")
     if not ctx.edita_hoja(f, hoja_k):
-        raise ErrorFoja("Esta hoja la completa otro rol del equipo.")
+        raise ErrorFoja("Esta parte la completa otro profesional.")
     previa = hojas_de(alm, foja_id).get(hoja_k)
-    est = estado_hoja(previa, hoja_k)
-    if est in (CONFIRMADA, FIRMADA):
-        raise ErrorFoja("La hoja ya está confirmada: para cambiarla hay que reabrirla.")
+    if estado_hoja(previa) == CONFIRMADA:
+        raise ErrorFoja("Ya está confirmada: para cambiarla hay que reabrirla.")
     if version is not None and previa and _txt(previa.get("actualizado_el")) != _txt(version):
-        raise ErrorFoja(f"{previa.get('actualizado_por') or 'Otra persona'} guardó esta hoja mientras la tenías "
+        raise ErrorFoja(f"{previa.get('actualizado_por') or 'Otra persona'} guardó esta parte mientras la tenías "
                         "abierta. Volvé a abrirla para no pisar sus cambios.")
-    h = fh.hoja(hoja_k)
-    limpio = limpiar_valores(h["campos"], datos)
+    p = fh.parte(hoja_k)
+    limpio = limpiar_valores(p["campos"], datos)
     fila = _fila_hoja(f, hoja_k, previa)
     fila.update({"datos": volcar_json(limpio), "estado": BORRADOR, "actualizado_por": ctx.usuario,
                  "actualizado_el": ahora(), "motivo": ""})
@@ -726,75 +708,56 @@ def guardar_hoja(alm: Any, ctx: Contexto, foja_id: str, hoja_k: str, datos: dict
         falta = faltantes(hoja_k, limpio)
         if falta:
             raise ErrorFoja("Para confirmar falta: " + ", ".join(falta) + ".")
-        resp = responsable_de(alm, ctx, f, hoja_k)
-        if h["firma"] == "digital" and not resp:
-            rol_txt = h["rol"].lower()
-            raise ErrorFoja(f"Asigná quién es el/la {rol_txt} de esta cirugía (Equipo) para que firme la hoja.")
+        resp = responsable_de(ctx, f, hoja_k)
+        if not resp:
+            raise ErrorFoja(f"Asigná el {p['rol'].lower()} de esta cirugía (Paciente y equipo) para que vaya su firma.")
         fila.update({"estado": CONFIRMADA, "responsable": resp, "confirmado_por": ctx.usuario,
                      "confirmado_el": ahora(), "huella": huella_datos(limpio)})
         accion = "Confirmó"
     alm.upsert(T_HOJAS, fila)
     antes = cargar_json((previa or {}).get("datos"))
-    cambios = [c["l"] for c in fh.campos_que_guardan(h) if json.dumps(antes.get(c["k"]), default=str, sort_keys=True)
+    cambios = [c["l"] for c in fh.campos_que_guardan(p) if json.dumps(antes.get(c["k"]), default=str, sort_keys=True)
                != json.dumps(limpio.get(c["k"]), default=str, sort_keys=True)]
     historial(alm, ctx.usuario, foja_id, hoja_k, accion, ", ".join(cambios)[:400])
     return fila
-
-
-def responsable_de(alm: Any, ctx: Contexto, f: dict[str, Any], hoja_k: str) -> str:
-    """Quién firma la hoja: el profesional que la confirma si es del rol; si no (un administrador), el del equipo."""
-    rol = fh.hoja(hoja_k)["rol"]
-    if ctx.prof and ctx.rol == rol:
-        return ctx.pid
-    clave = {fh.CIRUJANO: "cirujano", fh.ANESTESISTA: "anestesista", fh.INSTRUMENTADORA: "instrumentadora",
-             fh.CIRCULANTE: "circulante", fh.ENFERMERIA: "enfermeria"}.get(rol, "")
-    return _txt(f.get(clave)) if clave else ""
 
 
 def no_corresponde(alm: Any, ctx: Contexto, foja_id: str, hoja_k: str, motivo: str, deshacer: bool = False) -> None:
     f = foja(alm, foja_id)
     if not f:
         raise ErrorFoja("No encontré la foja.")
-    if not (ctx.edita_hoja(f, hoja_k) and (ctx.administra or ctx.rol == fh.hoja(hoja_k)["rol"])):
-        raise ErrorFoja("No podés cambiar esta hoja.")
+    if not (ctx.edita_hoja(f, hoja_k) or (ctx.administra and not ctx._cerrada(f))):
+        raise ErrorFoja("No podés cambiar esta parte.")
     previa = hojas_de(alm, foja_id).get(hoja_k)
-    if not deshacer and estado_hoja(previa, hoja_k) in (CONFIRMADA, FIRMADA):
-        raise ErrorFoja("La hoja ya está confirmada.")
+    if not deshacer and estado_hoja(previa) == CONFIRMADA:
+        raise ErrorFoja("Ya está confirmada.")
     if not deshacer and len(_txt(motivo)) < 3:
         raise ErrorFoja("Escribí el motivo.")
     fila = _fila_hoja(f, hoja_k, previa)
     fila.update({"estado": BORRADOR if deshacer else NO_CORRESPONDE, "motivo": "" if deshacer else _txt(motivo),
                  "actualizado_por": ctx.usuario, "actualizado_el": ahora()})
     alm.upsert(T_HOJAS, fila)
-    historial(alm, ctx.usuario, foja_id, hoja_k, "Volvió a habilitar la hoja" if deshacer else "No corresponde",
-              motivo)
+    historial(alm, ctx.usuario, foja_id, hoja_k, "Volvió a habilitar" if deshacer else "No corresponde", motivo)
 
 
 def reabrir(alm: Any, ctx: Contexto, foja_id: str, hoja_k: str, motivo: str) -> None:
-    """Vuelve a borrador una hoja confirmada. Si estaba firmada, sólo un administrador y la firma queda anulada
-    (el PDF firmado se conserva en el historial)."""
+    """Vuelve a borrador una parte confirmada (quien la confirmó o un administrador, con motivo)."""
     f = foja(alm, foja_id)
     if not f:
         raise ErrorFoja("No encontré la foja.")
     previa = hojas_de(alm, foja_id).get(hoja_k)
-    est = estado_hoja(previa, hoja_k)
-    if est not in (CONFIRMADA, FIRMADA):
-        raise ErrorFoja("La hoja no está confirmada.")
+    if estado_hoja(previa) != CONFIRMADA:
+        raise ErrorFoja("No está confirmada.")
     if len(_txt(motivo)) < 5:
         raise ErrorFoja("Escribí el motivo (queda en el historial).")
-    if est == FIRMADA and not ctx.es_admin:
-        raise ErrorFoja("Una hoja firmada sólo la reabre un administrador.")
-    if est == CONFIRMADA and not (ctx.es_admin or (ctx.edita_hoja(f, hoja_k) and (
+    if not (ctx.es_admin or (ctx.edita_hoja(f, hoja_k) and (
             ctx.pid == _txt(previa.get("responsable")) or ctx.usuario == _txt(previa.get("confirmado_por"))))):
         raise ErrorFoja("Sólo quien la confirmó (o un administrador) puede reabrirla.")
-    if est == CONFIRMADA and _txt(previa.get("firma_id")):
-        _sacar_de_lote(alm, previa["firma_id"], previa["id"])
     fila = dict(previa)
-    fila.update({"estado": BORRADOR, "confirmado_por": "", "confirmado_el": "", "firma_id": "", "escaneo_id": "",
-                 "motivo": _txt(motivo), "actualizado_por": ctx.usuario, "actualizado_el": ahora()})
+    fila.update({"estado": BORRADOR, "confirmado_por": "", "confirmado_el": "", "motivo": _txt(motivo),
+                 "actualizado_por": ctx.usuario, "actualizado_el": ahora()})
     alm.upsert(T_HOJAS, fila)
-    historial(alm, ctx.usuario, foja_id, hoja_k, "Reabrió" + (" (anuló la firma)" if est == FIRMADA else ""),
-              f"{motivo} · firma anterior: {previa.get('firma_id') or previa.get('escaneo_id') or '-'}")
+    historial(alm, ctx.usuario, foja_id, hoja_k, "Reabrió", motivo)
 
 
 def estado_foja(f: dict[str, Any], hojas: dict[str, dict[str, Any]]) -> str:
@@ -802,27 +765,24 @@ def estado_foja(f: dict[str, Any], hojas: dict[str, dict[str, Any]]) -> str:
         return ANULADA
     if _txt(f.get("facturada_el")):
         return FACTURADA
-    estados = [estado_hoja(hojas.get(k), k) for k in fh.ORDEN]
-    validos = [e for e in estados if e != NO_CORRESPONDE]
-    if all(e == FIRMADA for e in validos):
-        return FIRMADA_FOJA
-    if all(e in (CONFIRMADA, FIRMADA) for e in validos):
+    estados = [estado_hoja(hojas.get(k)) for k in fh.ORDEN]
+    if all(e in (CONFIRMADA, NO_CORRESPONDE) for e in estados):
         return COMPLETA
     return EN_CURSO
 
 
-def avance(hojas: dict[str, dict[str, Any]]) -> tuple[int, int, int]:
-    """(confirmadas o firmadas, firmadas, total) sin contar las que no corresponden."""
-    estados = [estado_hoja(hojas.get(k), k) for k in fh.ORDEN]
-    validos = [e for e in estados if e != NO_CORRESPONDE]
-    return (sum(e in (CONFIRMADA, FIRMADA) for e in validos), sum(e == FIRMADA for e in validos), len(validos))
+def avance(hojas: dict[str, dict[str, Any]]) -> tuple[int, int]:
+    """(confirmadas, total) sin contar las que no corresponden."""
+    estados = [e for e in (estado_hoja(hojas.get(k)) for k in fh.ORDEN) if e != NO_CORRESPONDE]
+    return sum(e == CONFIRMADA for e in estados), len(estados)
 
 
 def tablero(alm: Any, ctx: Contexto) -> pd.DataFrame:
     """Una fila por foja visible con su estado y avance."""
     df = fojas(alm)
+    vacio = df.iloc[0:0].assign(_estado="", _hechas=0, _total=0)
     if df.empty:
-        return df.assign(_estado="", _hechas=0, _firmadas=0, _total=0)
+        return vacio
     hj = alm.leer(T_HOJAS)
     por_foja: dict[str, dict[str, dict[str, Any]]] = {}
     for r in hj.to_dict("records"):
@@ -832,17 +792,81 @@ def tablero(alm: Any, ctx: Contexto) -> pd.DataFrame:
         if not ctx.ve_foja(r):
             continue
         h = por_foja.get(r["id"], {})
-        hechas, firmadas, total = avance(h)
-        filas.append({**r, "_estado": estado_foja(r, h), "_hechas": hechas, "_firmadas": firmadas, "_total": total})
-    out = pd.DataFrame(filas)
-    if out.empty:
-        return df.iloc[0:0].assign(_estado="", _hechas=0, _firmadas=0, _total=0)
-    return out.sort_values(["fecha", "hora", "numero"], ascending=[False, False, False]).reset_index(drop=True)
+        hechas, total = avance(h)
+        filas.append({**r, "_estado": estado_foja(r, h), "_hechas": hechas, "_total": total})
+    if not filas:
+        return vacio
+    return pd.DataFrame(filas).sort_values(["fecha", "hora", "numero"], ascending=[False, False, False]
+                                          ).reset_index(drop=True)
 
 
 # ---------------------------------------------------------------------------
-# Archivos (PDF para firmar, PDF firmados, escaneos)
+# Firma y sello de cada profesional (imagen que carga un administrador)
 # ---------------------------------------------------------------------------
+_FIRMAS_CACHE: dict[str, bytes] = {}
+
+
+def limpiar_firma(contenido: bytes) -> bytes:
+    """Foto o escaneo de la firma (y sello) → PNG con fondo transparente, recortado y de tamaño razonable."""
+    from PIL import Image, ImageOps
+
+    try:
+        im = Image.open(io.BytesIO(contenido))
+        im = ImageOps.exif_transpose(im).convert("RGBA")
+    except Exception as exc:
+        raise ErrorFoja("No pude leer la imagen de la firma (subí una foto JPG o PNG).") from exc
+    gris = im.convert("L")
+    alfa = gris.point(lambda v: 0 if v > 200 else (255 if v < 140 else int((200 - v) * 255 / 60)))
+    im.putalpha(alfa)
+    caja = alfa.getbbox()
+    if not caja:
+        raise ErrorFoja("La imagen está en blanco.")
+    im = im.crop(caja)
+    im.thumbnail((900, 420))
+    out = io.BytesIO()
+    im.save(out, format="PNG", optimize=True)
+    return out.getvalue()
+
+
+def guardar_firma(alm: Any, ctx: "Contexto", pid: str, nombre: str, contenido: bytes) -> None:
+    if not ctx.es_admin:
+        raise ErrorFoja("Sólo un administrador carga las firmas.")
+    df = profesionales(alm)
+    m = df[df["id"] == _txt(pid)]
+    if not len(m):
+        raise ErrorFoja("No encontré al profesional.")
+    png = limpiar_firma(contenido)
+    aid = guardar_archivo(alm, "", _txt(pid), "firma", f"firma_{pid}.png", png, ctx.usuario)
+    fila = m.iloc[0].to_dict()
+    fila["firma_id"] = aid
+    alm.guardar(T_PROF, pd.concat([df[df["id"] != pid], pd.DataFrame([fila])], ignore_index=True))
+    _FIRMAS_CACHE[aid] = png
+    historial(alm, ctx.usuario, "", "", "Cargó la firma", nombre_prof(fila))
+
+
+def quitar_firma(alm: Any, ctx: "Contexto", pid: str) -> None:
+    if not ctx.es_admin:
+        raise ErrorFoja("Sólo un administrador cambia las firmas.")
+    df = profesionales(alm)
+    m = df[df["id"] == _txt(pid)]
+    if len(m):
+        fila = dict(m.iloc[0].to_dict(), firma_id="")
+        alm.guardar(T_PROF, pd.concat([df[df["id"] != pid], pd.DataFrame([fila])], ignore_index=True))
+        historial(alm, ctx.usuario, "", "", "Quitó la firma", nombre_prof(fila))
+
+
+def imagen_firma(alm: Any, p: dict[str, Any] | None) -> bytes | None:
+    aid = _txt((p or {}).get("firma_id"))
+    if not aid:
+        return None
+    if aid not in _FIRMAS_CACHE:
+        try:
+            _FIRMAS_CACHE[aid], _ = leer_archivo(alm, aid)
+        except Exception:
+            return None
+    return _FIRMAS_CACHE[aid]
+
+
 def guardar_archivo(alm: Any, foja_id: str, ref: str, tipo: str, nombre: str, contenido: bytes,
                     usuario: str) -> str:
     from vitae.core import archivos
@@ -869,285 +893,20 @@ def leer_archivo(alm: Any, archivo_id: str) -> tuple[bytes, dict[str, Any]]:
     return datos, a
 
 
-def subir_escaneo(alm: Any, ctx: Contexto, foja_id: str, hoja_k: str, nombre: str, contenido: bytes) -> None:
-    """Hojas que firma el paciente en papel: se sube el escaneo firmado y la hoja queda «Firmada»."""
-    f = foja(alm, foja_id)
-    if not f:
-        raise ErrorFoja("No encontré la foja.")
-    if fh.hoja(hoja_k)["firma"] != "papel":
-        raise ErrorFoja("Esta hoja se firma con firma digital.")
-    if not (ctx.edita_hoja(f, hoja_k) or ctx.administra):
-        raise ErrorFoja("No podés cambiar esta hoja.")
-    previa = hojas_de(alm, foja_id).get(hoja_k)
-    if estado_hoja(previa, hoja_k) != CONFIRMADA:
-        raise ErrorFoja("Primero confirmá la hoja, imprimila y hacela firmar.")
-    if not nombre.lower().endswith((".pdf", ".jpg", ".jpeg", ".png")):
-        raise ErrorFoja("Subí el escaneo en PDF o foto (JPG / PNG).")
-    aid = guardar_archivo(alm, foja_id, f"{foja_id}:{hoja_k}", "escaneo", nombre, contenido, ctx.usuario)
-    fila = dict(previa, estado=FIRMADA, escaneo_id=aid, actualizado_por=ctx.usuario, actualizado_el=ahora())
-    alm.upsert(T_HOJAS, fila)
-    historial(alm, ctx.usuario, foja_id, hoja_k, "Subió la hoja firmada en papel", nombre)
-
-
-# ---------------------------------------------------------------------------
-# Firma digital: lotes
-# ---------------------------------------------------------------------------
-def pendientes_de_firma(alm: Any, pid: str, ctx: Contexto | None = None) -> pd.DataFrame:
-    """Hojas confirmadas que firma ``pid`` y todavía no están en un lote pendiente ni firmadas."""
-    hj = alm.leer(T_HOJAS)
-    df = fojas(alm)
-    vivas = set(df.loc[(df["anulada_motivo"] == ""), "id"])
-    m = hj[(hj["estado"] == CONFIRMADA) & (hj["responsable"] == _txt(pid)) & (hj["firma_id"] == "")
-           & hj["foja_id"].isin(vivas) & hj["hoja"].isin(fh.FIRMA_DIGITAL)]
-    if m.empty:
-        return m.assign(numero="", paciente="", fecha="", titulo="")
-    info = df.set_index("id")
-    m = m.copy()
-    m["numero"] = m["foja_id"].map(info["numero"])
-    m["paciente"] = m["foja_id"].map(info["paciente"])
-    m["fecha"] = m["foja_id"].map(info["fecha"])
-    m["titulo"] = m["hoja"].map(lambda k: fh.hoja(k)["titulo"])
-    m["_orden"] = m["hoja"].map(fh.ORDEN.index)
-    return m.sort_values(["fecha", "numero", "_orden"]).reset_index(drop=True)
-
-
-def lotes(alm: Any, pid: str | None = None) -> pd.DataFrame:
-    df = alm.leer(T_FIRMAS)
-    if pid is not None:
-        df = df[df["profesional"] == _txt(pid)]
-    return df.sort_values("creado_el", ascending=False).reset_index(drop=True)
-
-
-def crear_lote(alm: Any, ctx: Contexto, pid: str, hoja_ids: list[str],
-               armar_pdf: Callable[[str, list[str]], bytes]) -> tuple[dict[str, Any], bytes]:
-    """Arma el PDF a firmar con las hojas elegidas (de un mismo profesional). ``armar_pdf(lote_id, hoja_ids)``."""
-    if not hoja_ids:
-        raise ErrorFoja("Elegí al menos una hoja.")
-    if not (ctx.es_admin or ctx.pid == _txt(pid)):
-        raise ErrorFoja("Sólo podés armar tus propias firmas.")
-    pend = pendientes_de_firma(alm, pid)
-    validas = set(pend["id"])
-    if any(h not in validas for h in hoja_ids):
-        raise ErrorFoja("Alguna hoja ya no está pendiente de tu firma (¿la reabrieron o ya se firmó?).")
-    lote_id = "FL-" + uuid.uuid4().hex[:8].upper()
-    pdf = armar_pdf(lote_id, hoja_ids)
-    huella = hashlib.sha256(pdf).hexdigest()
-    aid = guardar_archivo(alm, "", lote_id, "para_firmar", f"{lote_id}.pdf", pdf, ctx.usuario)
-    fila = {"id": lote_id, "profesional": _txt(pid), "hojas": ",".join(hoja_ids), "estado": "Pendiente",
-            "creado_por": ctx.usuario, "creado_el": ahora(), "original_id": aid, "original_huella": huella,
-            "original_largo": str(len(pdf))}
-    alm.upsert(T_FIRMAS, {c: fila.get(c, "") for c in COLUMNAS[T_FIRMAS]})
-    hj = alm.leer(T_HOJAS)
-    for r in hj[hj["id"].isin(hoja_ids)].to_dict("records"):
-        alm.upsert(T_HOJAS, dict(r, firma_id=lote_id))
-    historial(alm, ctx.usuario, "", "", "Armó un PDF para firmar", f"{lote_id} · {len(hoja_ids)} hoja(s)")
-    return fila, pdf
-
-
-def _sacar_de_lote(alm: Any, lote_id: str, hoja_id: str) -> None:
-    """Se reabrió una hoja que estaba en un PDF sin firmar: ese PDF ya no sirve (tiene la versión vieja). Se
-    descarta entero y las demás hojas vuelven a «para firmar»."""
-    df = alm.leer(T_FIRMAS)
-    m = df[df["id"] == _txt(lote_id)]
-    if not len(m) or m.iloc[0]["estado"] != "Pendiente":
-        return
-    alm.upsert(T_FIRMAS, dict(m.iloc[0].to_dict(), estado="Anulado"))
-    hj = alm.leer(T_HOJAS)
-    for r in hj[(hj["firma_id"] == lote_id) & (hj["estado"] == CONFIRMADA) & (hj["id"] != hoja_id)].to_dict("records"):
-        alm.upsert(T_HOJAS, dict(r, firma_id=""))
-
-
-def anular_lote(alm: Any, ctx: Contexto, lote_id: str) -> None:
-    """Descarta un PDF armado y no firmado: sus hojas vuelven a «pendientes de firma»."""
-    df = alm.leer(T_FIRMAS)
-    m = df[df["id"] == _txt(lote_id)]
-    if not len(m):
-        raise ErrorFoja("No encontré ese PDF.")
-    lote = m.iloc[0].to_dict()
-    if lote["estado"] != "Pendiente":
-        raise ErrorFoja("Ese PDF ya está firmado.")
-    if not (ctx.es_admin or ctx.pid == lote["profesional"]):
-        raise ErrorFoja("No es tuyo.")
-    alm.upsert(T_FIRMAS, dict(lote, estado="Anulado"))
-    hj = alm.leer(T_HOJAS)
-    for r in hj[(hj["firma_id"] == lote_id) & (hj["estado"] == CONFIRMADA)].to_dict("records"):
-        alm.upsert(T_HOJAS, dict(r, firma_id=""))
-    historial(alm, ctx.usuario, "", "", "Descartó un PDF para firmar", lote_id)
-
-
-# --- verificación del PDF firmado -------------------------------------------------------------------------------
-def _der_recortar(der: bytes) -> bytes:
-    """/Contents viene con ceros de relleno al final: se corta en el largo del DER."""
-    if len(der) < 2 or der[0] != 0x30:
-        return der
-    largo = der[1]
-    if largo < 0x80:
-        return der[:2 + largo]
-    n = largo & 0x7F
-    return der[:2 + n + int.from_bytes(der[2:2 + n], "big")]
-
-
-def _campos_firma(reader: Any) -> list[Any]:
-    out = []
-    try:
-        raiz = reader.trailer["/Root"]
-        form = raiz.get("/AcroForm")
-        if form is None:
-            return out
-        pila = list(form.get_object().get("/Fields") or [])
-        while pila:
-            c = pila.pop().get_object()
-            if c.get("/Kids"):
-                pila.extend(c["/Kids"])
-            if c.get("/FT") == "/Sig" and c.get("/V") is not None:
-                out.append(c["/V"].get_object())
-    except Exception:
-        pass
-    return out
-
-
-def _fecha_pdf(v: Any) -> str:
-    m = re.match(r"D:(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?", _txt(v))
-    if not m:
-        return ""
-    return f"{m.group(1)}-{m.group(2)}-{m.group(3)} {m.group(4) or '00'}:{m.group(5) or '00'}"
-
-
-def _texto_pdf(datos: bytes) -> list[str]:
-    from pypdf import PdfReader
-
-    r = PdfReader(io.BytesIO(datos))
-    return [re.sub(r"\s+", " ", (p.extract_text() or "")).strip() for p in r.pages]
-
-
-def verificar_firmado(firmado: bytes, original: bytes | None, huella: str, largo: int,
-                      codigo: str) -> dict[str, Any]:
-    """→ {ok, motivo, firmas: [{nombre, cuil, emisor, fecha, cubre_todo}], mismo: 'exacto'|'contenido'|''}."""
-    from pypdf import PdfReader
-
-    res: dict[str, Any] = {"ok": False, "motivo": "", "firmas": [], "mismo": ""}
-    if not firmado.startswith(b"%PDF"):
-        res["motivo"] = "El archivo no es un PDF."
-        return res
-    try:
-        reader = PdfReader(io.BytesIO(firmado))
-    except Exception:
-        res["motivo"] = "No pude abrir el PDF."
-        return res
-    sigs = _campos_firma(reader)
-    if not sigs:
-        res["motivo"] = "El PDF no tiene firma digital. Firmalo en firmar.gob.ar (o con tu token) y subí el que te devuelve."
-        return res
-    try:
-        from cryptography import x509
-        from cryptography.hazmat.primitives.serialization import pkcs7
-        from cryptography.x509.oid import NameOID
-    except Exception:  # sin la librería se acepta igual, sin leer el certificado
-        x509 = pkcs7 = NameOID = None  # type: ignore[assignment]
-    for v in sigs:
-        info = {"nombre": "", "cuil": "", "emisor": "", "fecha": _fecha_pdf(v.get("/M")), "cubre_todo": False}
-        try:
-            br = [int(x) for x in v.get("/ByteRange")]
-            info["cubre_todo"] = len(br) == 4 and br[0] == 0 and br[2] + br[3] == len(firmado)
-        except Exception:
-            pass
-        if pkcs7 is not None:
-            try:
-                certs = pkcs7.load_der_pkcs7_certificates(_der_recortar(bytes(v.get("/Contents"))))
-                emisores = {c.issuer for c in certs}
-                hoja_cert = next((c for c in certs if c.subject not in emisores), certs[0])
-                cn = hoja_cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
-                sn = hoja_cert.subject.get_attributes_for_oid(NameOID.SERIAL_NUMBER)
-                ecn = hoja_cert.issuer.get_attributes_for_oid(NameOID.COMMON_NAME)
-                info["nombre"] = cn[0].value if cn else ""
-                info["cuil"] = solo_digitos(sn[0].value) if sn else ""
-                info["emisor"] = ecn[0].value if ecn else ""
-            except Exception:
-                pass
-        if not info["nombre"]:
-            info["nombre"] = _txt(v.get("/Name"))
-        res["firmas"].append(info)
-    if not any(f["cubre_todo"] for f in res["firmas"]):
-        res["motivo"] = "La firma no abarca todo el documento (se agregó algo después de firmar)."
-        return res
-    if len(firmado) >= largo and hashlib.sha256(firmado[:largo]).hexdigest() == huella:
-        res["mismo"] = "exacto"
-    elif original is not None:
-        try:
-            if _texto_pdf(firmado) == _texto_pdf(original):
-                res["mismo"] = "contenido"
-        except Exception:
-            pass
-    if not res["mismo"]:
-        try:
-            if codigo and codigo in " ".join(_texto_pdf(firmado)) and original is None:
-                res["mismo"] = "codigo"
-        except Exception:
-            pass
-    if not res["mismo"]:
-        res["motivo"] = "No es el PDF que armó la app para esta firma (o le cambiaron el contenido)."
-        return res
-    res["ok"] = True
-    return res
-
-
-def subir_firmado(alm: Any, ctx: Contexto, lote_id: str, nombre: str, contenido: bytes) -> dict[str, Any]:
-    df = alm.leer(T_FIRMAS)
-    m = df[df["id"] == _txt(lote_id)]
-    if not len(m):
-        raise ErrorFoja("No encontré ese PDF para firmar.")
-    lote = m.iloc[0].to_dict()
-    if lote["estado"] != "Pendiente":
-        raise ErrorFoja("Ese PDF ya no está pendiente de firma.")
-    if not (ctx.es_admin or ctx.pid == lote["profesional"]):
-        raise ErrorFoja("Ese PDF lo tiene que firmar otro profesional.")
-    original = None
-    try:
-        original, _ = leer_archivo(alm, lote["original_id"])
-    except Exception:
-        pass
-    v = verificar_firmado(contenido, original, lote["original_huella"], int(lote["original_largo"] or 0), lote_id)
-    if not v["ok"]:
-        raise ErrorFoja(v["motivo"])
-    prof = prof_por_id(alm, lote["profesional"])
-    cuil = solo_digitos((prof or {}).get("cuil"))
-    firma = next((f for f in v["firmas"] if cuil and f["cuil"] == cuil), None)
-    if firma is None:
-        if cuil:
-            nombres = ", ".join(f["nombre"] or "sin nombre" for f in v["firmas"])
-            raise ErrorFoja(f"La firma es de {nombres}, no de {nombre_prof(prof)} (CUIL {cuil}).")
-        apellidos = set(norm(nombre_prof(prof)).split())
-        firma = next((f for f in v["firmas"] if apellidos & set(norm(f["nombre"]).split())), None)
-        if firma is None:
-            raise ErrorFoja(f"La firma no parece de {nombre_prof(prof)}. Cargá su CUIL en «Equipo» para controlarlo.")
-    aid = guardar_archivo(alm, "", lote_id, "firmado", nombre or f"{lote_id}_firmado.pdf", contenido, ctx.usuario)
-    lote.update({"estado": "Firmado", "archivo_id": aid, "firmante": firma["nombre"], "cuil_firmante": firma["cuil"],
-                 "emisor": firma["emisor"], "firmado_el": firma["fecha"] or ahora()[:16],
-                 "verificacion": {"exacto": "Documento idéntico al armado", "contenido": "Mismo contenido",
-                                  "codigo": "Código del documento"}[v["mismo"]],
-                 "subido_por": ctx.usuario, "subido_el": ahora()})
-    alm.upsert(T_FIRMAS, lote)
-    hj = alm.leer(T_HOJAS)
-    ids = [h for h in lote["hojas"].split(",") if h]
-    for r in hj[hj["id"].isin(ids)].to_dict("records"):
-        if r["estado"] == CONFIRMADA and r["firma_id"] == lote_id:
-            alm.upsert(T_HOJAS, dict(r, estado=FIRMADA, actualizado_el=ahora()))
-            historial(alm, ctx.usuario, r["foja_id"], r["hoja"], "Firmó digitalmente",
-                      f"{firma['nombre']} · CUIL {firma['cuil']} · {firma['emisor']} · {lote_id}")
-    return lote
-
-
-def firma_de_hoja(alm: Any, fila: dict[str, Any] | None) -> dict[str, Any] | None:
-    if not fila or estado_hoja(fila, fila.get("hoja", "")) != FIRMADA or not _txt(fila.get("firma_id")):
+def firmante(alm: Any, f: dict[str, Any], fila: dict[str, Any] | None, profs: pd.DataFrame | None = None
+             ) -> dict[str, Any] | None:
+    """Quién firma una parte confirmada (su firma va sola en el PDF): el responsable; si falta, el del equipo."""
+    if not fila or estado_hoja(fila, fila.get("hoja", "")) != CONFIRMADA:
         return None
-    df = alm.leer(T_FIRMAS)
-    m = df[(df["id"] == fila["firma_id"]) & (df["estado"] == "Firmado")]
-    return m.iloc[0].to_dict() if len(m) else None
+    profs = profesionales(alm) if profs is None else profs
+    pid = _txt(fila.get("responsable")) or _txt(f.get(_CLAVE_ROL.get(fh.parte(fila["hoja"])["rol"], "")))
+    return prof_por_id(alm, pid, profs) if pid else None
 
 
 def guardar_equipo_tabla(alm: Any, editado: pd.DataFrame, usuario: str) -> int:
     """Guarda la tabla de «Equipo» entera (alta y cambios; nadie se borra: se marca inactivo)."""
     previos = profesionales(alm)
+    firmas = dict(zip(previos["id"], previos["firma_id"]))
     filas, vistos_u = [], set()
     for r in editado.fillna("").to_dict("records"):
         nombre = _txt(r.get("nombre"))
@@ -1156,18 +915,16 @@ def guardar_equipo_tabla(alm: Any, editado: pd.DataFrame, usuario: str) -> int:
         rol = _txt(r.get("rol"))
         if rol not in fh.ROLES:
             raise ErrorFoja(f"Elegí el rol de {nombre}.")
-        cuil = solo_digitos(r.get("cuil"))
-        if cuil and len(cuil) != 11:
-            raise ErrorFoja(f"El CUIL de {nombre} tiene que tener 11 números.")
         u = _txt(r.get("usuario")).lower()
         if u and u in vistos_u:
             raise ErrorFoja(f"El usuario «{u}» está en dos profesionales.")
         vistos_u.add(u)
         activo = r.get("activo")
         activo = "No" if activo is False or _txt(activo).lower() in ("no", "false", "0") else "Sí"
-        filas.append({"id": _txt(r.get("id")) or nuevo_id("P"), "nombre": nombre, "rol": rol,
-                      "matricula": _txt(r.get("matricula")), "especialidad": _txt(r.get("especialidad")),
-                      "cuil": cuil, "usuario": u, "activo": activo})
+        pid = _txt(r.get("id")) or nuevo_id("P")
+        filas.append({"id": pid, "nombre": nombre, "rol": rol, "matricula": _txt(r.get("matricula")),
+                      "especialidad": _txt(r.get("especialidad")), "usuario": u, "firma_id": firmas.get(pid, ""),
+                      "activo": activo})
     ids = {f["id"] for f in filas}
     for r in previos.to_dict("records"):  # lo que se borró de la tabla queda inactivo (las fojas lo nombran)
         if r["id"] not in ids:

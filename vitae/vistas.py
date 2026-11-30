@@ -472,7 +472,7 @@ _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formular
                         "med_catalogo": "Medicamentos Fertilidad", "med_precios_historial": "Medicamentos Fertilidad",
                         "cuenta_corriente_vm_pagos": "Cuenta Corriente VM",
                         "foja_hojas": "Foja Quirúrgica", "foja_profesionales": "Foja Quirúrgica",
-                        "foja_firmas": "Foja Quirúrgica", "foja_historial": "Foja Quirúrgica",
+                        "foja_historial": "Foja Quirúrgica",
                         "foja_archivos": "Foja Quirúrgica", "foja_archivos_datos": "Foja Quirúrgica"}
 
 
@@ -21844,7 +21844,7 @@ def render_facturacion_pro(
         return
 
     # FOJA QUIRÚRGICA (VM): la carpeta de la cirugía digital. Cada profesional completa su hoja según su rol
-    # (pestaña foja_profesionales) y la firma con firma digital certificada; lo escriben por fila (foja.AlmacenSheets).
+    # (pestaña foja_profesionales); su firma (imagen) va sola en el PDF; se escribe por fila (foja.AlmacenSheets).
     if str(table).lower() == "foja_quirurgica":
         from vitae.core.config import LOGO_PATH
         from vitae.modulos import foja as _fj
