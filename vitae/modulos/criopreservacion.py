@@ -825,6 +825,40 @@ def registrar_aviso(mov: pd.DataFrame | None, ids: list[str], *, usuario: str, m
                            resultado=resultado if resultado in RESULTADOS else ENVIADO, proximo=prox) for i in ids])
 
 
+def agregar_nota(mov: pd.DataFrame | None, id_: str, *, usuario: str, texto: str, fecha_: Any = None
+                 ) -> tuple[pd.DataFrame | None, str]:
+    """Algo para dejar en la historia de la paciente (una charla, un pedido, lo que dijo embriología…)."""
+    if not _txt(texto):
+        return None, "Escribí la nota."
+    return _con(mov, [_mov(id_, NOTA, usuario, fecha=fecha_ or _hoy(), detalle=_txt(texto))]), ""
+
+
+def corregir_mov(mov: pd.DataFrame | None, mov_id: str, *, usuario: str, fecha_: Any = None, detalle: Any = None
+                 ) -> tuple[pd.DataFrame | None, str]:
+    """Corrige la fecha o el detalle de un registro de la historia; queda anotado quién y cuándo lo cambió.
+    Los importes y los períodos no se tocan (para eso se anula y se vuelve a cargar)."""
+    m = normalizar_mov(mov)
+    idx = m.index[m["id"] == mov_id]
+    if not len(idx):
+        return None, "No encontré el registro."
+    i = idx[0]
+    if m.at[i, "estado"] == ANULADO:
+        return None, "Está anulado."
+    cambios = []
+    if fecha_ is not None and _iso(fecha_) and _iso(fecha_) != m.at[i, "fecha"]:
+        cambios.append(f"fecha {fmt_fecha(m.at[i, 'fecha'])} → {fmt_fecha(fecha_)}")
+        m.at[i, "fecha"] = _iso(fecha_)
+    if detalle is not None:
+        limpio = re.sub(r"\s*\[corregido[^\]]*\]$", "", m.at[i, "detalle"])
+        if _txt(detalle) != limpio:
+            cambios.append("detalle")
+            m.at[i, "detalle"] = _txt(detalle)
+    if not cambios:
+        return None, "No hay cambios."
+    m.at[i, "detalle"] = f"{m.at[i, 'detalle']} [corregido por {usuario} el {_ahora()[:16]}: {', '.join(cambios)}]".strip()
+    return m, ""
+
+
 def ajustar_vencimiento(mov: pd.DataFrame | None, id_: str, *, usuario: str, hasta: Any, motivo: str
                         ) -> tuple[pd.DataFrame | None, str]:
     if pd.isna(fecha(hasta)):
@@ -1392,6 +1426,7 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
         st.session_state["cr_sec"] = sec_ir
         if id_ir:
             st.session_state["cr_ficha"] = id_ir
+            st.session_state["cr_reabrir"] = id_ir
             st.session_state.pop("cr_pa_tabla", None)
     tar = leer(TABLA_TARIFAS)
     tarifa = tarifa_vigente(tar, hoy)
@@ -1728,24 +1763,48 @@ def _pacientes(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
         estilo = vista
     deuda_x = float(x["_deuda"].sum())
     st.caption(f"{len(x)} crios · {int(x['_quedan'].fillna(x['_cantidad']).fillna(0).sum())} en custodia"
-               + (f" · deben {dinero(deuda_x)}" if deuda_x else "") + " · tocá una fila para ver la ficha")
+               + (f" · deben {dinero(deuda_x)}" if deuda_x else "") + " · tocá una fila para abrir su historial")
     ev = st.dataframe(estilo, hide_index=True, use_container_width=True, on_select="rerun", selection_mode="single-row",
                       key="cr_pa_tabla", height=min(36 * (len(vista) + 1) + 4, 420))
     sel = _seleccion(ev)
+    abrir = st.session_state.pop("cr_reabrir", None)
+    elegido = ""
     if sel and sel[0] < len(x):
-        st.session_state["cr_ficha"] = x.iloc[sel[0]]["id"]
-    elif q and len(x) == 1:  # la búsqueda dejó una sola: se abre su ficha
-        st.session_state["cr_ficha"] = x.iloc[0]["id"]
-    elif q and len(x) > 1 and st.session_state.get("cr_ficha") not in set(x["id"]):
-        st.session_state.pop("cr_ficha", None)
-    c4, c5 = st.columns([1, 3])
-    c4.download_button("Excel", data=excel(d, ctx["raw_mov"]), file_name=f"criopreservacion_{ctx['hoy']:%Y%m%d}.xlsx",
+        elegido = x.iloc[sel[0]]["id"]
+    elif q and len(x) == 1:  # la búsqueda dejó una sola
+        elegido = x.iloc[0]["id"]
+    if elegido:
+        st.session_state["cr_ficha"] = elegido
+        if st.session_state.get("cr_pa_ult") != elegido:  # recién elegida: se abre su ficha
+            st.session_state["cr_pa_ult"] = elegido
+            abrir = abrir or elegido
+    actual = st.session_state.get("cr_ficha")
+    c4, c5 = st.columns([3, 1])
+    if actual in set(d["id"]):
+        nom = d.loc[d["id"] == actual, "paciente"].iloc[0]
+        if c4.button(f"Abrir historial de {nom}", key="cr_pa_abrir", type="primary", icon=":material/folder_open:",
+                     use_container_width=True):
+            abrir = actual
+    c5.download_button("Excel", data=excel(d, ctx["raw_mov"]), file_name=f"criopreservacion_{ctx['hoy']:%Y%m%d}.xlsx",
                        icon=":material/download:", key="cr_pa_xls", use_container_width=True,
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    id_ = st.session_state.get("cr_ficha")
-    if id_ in set(d["id"]):
+    if abrir in set(d["id"]):
+        _ventana_ficha(st, d, d[d["id"] == abrir].iloc[0], ctx)
+
+
+def _ventana_ficha(st: Any, d: pd.DataFrame, f: pd.Series, ctx: dict[str, Any]) -> None:
+    """La ficha completa de la paciente en una ventana: historia, avisar, cobrar, usos y datos."""
+    c = {**ctx, "dialogo_id": f["id"]}
+
+    def cuerpo() -> None:
+        _ficha(st, d, f, c)
+
+    titulo = f["paciente"] + (f" / {f['pareja']}" if f["pareja"] else "")
+    try:
+        st.dialog(titulo, width="large")(cuerpo)()
+    except (TypeError, AttributeError):  # sin ventanas: se muestra debajo
         st.divider()
-        _ficha(st, d, d[d["id"] == id_].iloc[0], ctx)
+        _ficha(st, d, f, ctx)
 
 
 def _ficha(st: Any, d: pd.DataFrame, f: pd.Series, ctx: dict[str, Any]) -> None:
@@ -1761,13 +1820,13 @@ def _ficha(st: Any, d: pd.DataFrame, f: pd.Series, ctx: dict[str, Any]) -> None:
     if len(otras):
         st.info("Tiene otra(s) crio(s): " + " · ".join(
             f"{t} {fc:%d/%m/%Y}" if pd.notna(fc) else t for t, fc in zip(otras["tipo"], otras["_fecha_crio"])))
-    tabs = st.tabs(["Avisar", "Cobrar", "Historia", "Usos y estado", "Datos"])
+    tabs = st.tabs(["Historia", "Avisar", "Cobrar", "Usos y estado", "Datos"])
     with tabs[0]:
-        _tarjeta_aviso(st, f, ctx, key=f"cr_fa_{f['id']}")
-    with tabs[1]:
-        _cobrar(st, f, ctx)
-    with tabs[2]:
         _historia(st, f, mv, ctx)
+    with tabs[1]:
+        _tarjeta_aviso(st, f, ctx, key=f"cr_fa_{f['id']}")
+    with tabs[2]:
+        _cobrar(st, f, ctx)
     with tabs[3]:
         _usar(st, f, d, ctx)
     with tabs[4]:
@@ -1833,6 +1892,8 @@ def _guardar(st: Any, ctx: dict[str, Any], pestanas: list[tuple[str, pd.DataFram
         st.error(f"No se pudo guardar ({type(exc).__name__}): {exc}")
         return False
     st.session_state["cr_aviso"] = ok
+    if ctx.get("dialogo_id"):
+        st.session_state["cr_reabrir"] = ctx["dialogo_id"]  # vuelve a abrir la ficha con lo guardado
     st.rerun()
     return True
 
@@ -2021,7 +2082,8 @@ def _historia(st: Any, f: pd.Series, mv: pd.DataFrame, ctx: dict[str, Any]) -> N
         elif t in USOS:
             txt = f"<b>{_e(t)}</b> · {_e(m['cantidad'])} {_e(unidad(f['tipo'], numero(m['cantidad'])))}"
         elif t == CONTACTO:
-            txt = f"<b>Aviso</b> · {_e(m['medio'])}"
+            txt = f"<b>Aviso</b> · {_e(m['medio'])}" + (f" · {_e(m['resultado'])}" if m["resultado"] else "") + (
+                f" · volver a escribir el {_e(fmt_fecha(m['proximo']))}" if m["proximo"] else "")
         elif t == AJUSTE:
             txt = f"<b>Vencimiento corregido</b> · cubierta hasta {_e(fmt_fecha(m['hasta']))}"
         else:
@@ -2037,7 +2099,35 @@ def _historia(st: Any, f: pd.Series, mv: pd.DataFrame, ctx: dict[str, Any]) -> N
         for fe, t, u, c in eventos) + "</ul>", unsafe_allow_html=True)
     if f["planilla"]:
         st.caption(f"Planilla ({f['hoja']}): {f['planilla']}")
+    with st.form(f"cr_nota_{f['id']}", clear_on_submit=True):
+        c1, c2 = st.columns([1, 4])
+        fn = c1.date_input("Fecha", value=ctx["hoy"], format="DD/MM/YYYY")
+        tn = c2.text_input("Agregar a la historia", placeholder="Llamó, pidió el CBU, embriología confirmó…")
+        if st.form_submit_button("Agregar", icon=":material/add:"):
+            nuevo, err = agregar_nota(ctx["raw_mov"], f["id"], usuario=ctx["usuario"], texto=tn, fecha_=fn)
+            if err:
+                st.error(err)
+            else:
+                _guardar(st, ctx, [(TABLA_MOV, nuevo)], "Agregado a la historia.")
     activos = mv[mv["estado"] != ANULADO]
+    editables = activos[activos["tipo"] != AJUSTE]
+    if len(editables):
+        with st.expander("Corregir un registro"):
+            et = {i: f"{fmt_fecha(fe)} · {t}{(' · ' + _txt(de)[:50]) if de else ''}"
+                  for i, fe, t, de in zip(editables["id"], editables["fecha"], editables["tipo"], editables["detalle"])}
+            mid = st.selectbox("Registro", list(et), format_func=lambda i: et[i], key=f"cr_co_sel_{f['id']}")
+            m = editables[editables["id"] == mid].iloc[0]
+            c3, c4 = st.columns([1, 4])
+            nf = c3.date_input("Fecha", value=fecha(m["fecha"]).date() if pd.notna(fecha(m["fecha"])) else ctx["hoy"],
+                               format="DD/MM/YYYY", key=f"cr_co_f_{mid}")
+            nd = c4.text_input("Detalle", value=re.sub(r"\s*\[corregido[^\]]*\]$", "", m["detalle"]),
+                               key=f"cr_co_d_{mid}")
+            if st.button("Guardar corrección", key=f"cr_co_ok_{mid}"):
+                nuevo, err = corregir_mov(ctx["raw_mov"], mid, usuario=ctx["usuario"], fecha_=nf, detalle=nd)
+                if err:
+                    st.info(err)
+                else:
+                    _guardar(st, ctx, [(TABLA_MOV, nuevo)], "Registro corregido.")
     con_recibo = activos[activos["caja_id"] != ""]
     for _, m in con_recibo.iterrows():
         _boton_recibo(st, m, ctx, key=f"cr_hi_rec_{m['id']}")
