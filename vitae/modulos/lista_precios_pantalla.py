@@ -47,19 +47,52 @@ def _dinero(st: Any, cols: list[str], editable: bool = False) -> dict[str, Any]:
     return {c: cc.NumberColumn(c, min_value=0.0 if editable else None, format="localized") for c in cols}
 
 
+def _cot(st: Any, ctx: dict[str, Any]) -> float:
+    """Dólar blue Salta (venta) de ahora, y una línea con el valor."""
+    from vitae.modulos import cotizacion as cz
+
+    try:
+        c = cz.actual(ctx["leer"], ctx["guardar"])
+    except Exception:
+        c = {"venta": None}
+    v = float(c.get("venta") or 0.0)
+    if v:
+        st.markdown(f"Dólar blue Salta (venta): **{pr.pesos(v)}**" + (f" · {c['el']:%d/%m %H:%M}" if c.get("el") else ""))
+    else:
+        st.error("No hay cotización del dólar: los valores en $ de Particular y No convenidas no se pueden calcular.")
+    return v
+
+
+def _config_monedas(st: Any, os_cols: list[str], editable: bool) -> dict[str, Any]:
+    cc = st.column_config
+    conf = {"Particular": cc.NumberColumn("Particular US$", min_value=0.0, format="localized", disabled=not editable,
+                                          help="Valor de referencia en dólares, sin IVA (el IVA va aparte)."),
+            "Particular $": cc.NumberColumn("Particular $ hoy", format="localized", disabled=True),
+            "No convenidas": cc.NumberColumn("No convenidas US$", min_value=0.0, format="localized",
+                                             disabled=not editable, help="En dólares, sin IVA."),
+            "No convenidas $": cc.NumberColumn("No convenidas $ hoy", format="localized", disabled=True,
+                                               help="US$ × dólar blue × 1,21 (IVA incluido)."),
+            "Lleva IVA": cc.CheckboxColumn("IVA particular", default=True, disabled=not editable)}
+    for c in os_cols:
+        conf[c] = cc.NumberColumn(f"{c} $", format="localized", disabled=True)
+    return conf
+
+
 def render(st: Any, ctx: dict[str, Any]) -> None:
     K = ctx["K"]
     L = cargar(ctx)
     if not ctx["es_admin"]:
-        t = L.tabla(ctx["hoy"])
-        t = t[t["Activo"]].drop(columns=["_id", "Activo", "Nombres en Prácticas"])
+        cot = _cot(st, ctx)
+        t = L.tabla(ctx["hoy"], cot)
+        t = t[t["Activo"]]
         if t.empty:
             st.info("Todavía no hay lista de precios.")
             return
-        os_cols = [c for c in t.columns if c not in ("Categoría", "Ítem", "Moneda", "Particular", "No convenidas",
-                                                     "Lleva IVA")]
+        os_cols = list(lp.obras_activas(L.obras)["nombre"])
         st.dataframe(t, hide_index=True, use_container_width=True,
-                     column_config=_dinero(st, ["Particular", "No convenidas", *os_cols]))
+                     column_order=["Categoría", "Ítem", "Particular", "Particular $", "No convenidas",
+                                   "No convenidas $", *os_cols],
+                     column_config=_config_monedas(st, os_cols, False))
         return
     vista = st.segmented_control("Lista", VISTAS_ADMIN, key=f"{K}_lpvista", label_visibility="collapsed") \
         or VISTAS_ADMIN[0]
@@ -85,7 +118,12 @@ def render(st: Any, ctx: dict[str, Any]) -> None:
 def _valores(st: Any, ctx: dict[str, Any], L: lp.Lista) -> None:
     K, cfg = ctx["K"], ctx["cfg"]
     v = st.session_state.get(f"{K}_lpv", 0)
-    t = L.tabla(ctx["hoy"])
+    cot = _cot(st, ctx)
+    t = L.tabla(ctx["hoy"], cot)
+    viejos = int(t["_en_pesos"].sum())
+    if viejos:
+        st.warning(f"{viejos} prácticas tenían el valor en $: se ven pasadas a US$ al blue de hoy. "
+                   "Revisalas y guardá la lista.")
     activas = lp.obras_activas(L.obras)
     os_cols = list(activas["nombre"])
     a_mano = list(activas.loc[activas["regla"].isin([lp.R_MANO, lp.R_AUMENTO]), "nombre"])
@@ -99,20 +137,20 @@ def _valores(st: Any, ctx: dict[str, Any], L: lp.Lista) -> None:
     cc = st.column_config
     conf = {"Categoría": cc.SelectboxColumn("Categoría", options=cfg["categorias"]),
             "Ítem": cc.TextColumn("Ítem", required=True),
-            "Moneda": cc.SelectboxColumn("Moneda", options=["US$", "$"], default="US$", required=True),
-            "Particular": cc.NumberColumn("Particular (sin IVA)", min_value=0.0, format="localized"),
-            "No convenidas": cc.NumberColumn("No convenidas", min_value=0.0, format="localized"),
-            "Lleva IVA": cc.CheckboxColumn("Lleva IVA", default=True),
+            **_config_monedas(st, [], True),
             "Nombres en Prácticas": cc.TextColumn("Nombres en Prácticas"),
             "Activo": cc.CheckboxColumn("Activo", default=True)}
     for r in activas.to_dict("records"):
         conf[r["nombre"]] = cc.NumberColumn(f"{r['nombre']} $", min_value=0.0, format="localized",
                                             help=_regla_txt(r, L), disabled=r["nombre"] not in a_mano)
-    orden = ["Categoría", "Ítem", "Moneda", "Particular", "No convenidas", *os_cols, "Lleva IVA",
-             "Nombres en Prácticas", "Activo"]
+    orden = ["Categoría", "Ítem", "Particular", "Particular $", "No convenidas", "No convenidas $", *os_cols,
+             "Lleva IVA", "Nombres en Prácticas", "Activo"]
     ed = st.data_editor(t, key=f"{K}_lp_ed_{v}", num_rows="dynamic", hide_index=True, use_container_width=True,
                         column_order=orden, column_config=conf, height=min(90 + 35 * (len(t) + 1), 620))
     if st.button("Guardar lista de precios", key=f"{K}_lp_ok_{v}", type="primary", icon=":material/save:"):
+        if viejos and not cot:
+            st.error("Sin cotización del dólar no se pueden pasar a US$ los valores que estaban en $.")
+            return
         ed = ed.copy()
         sin = ed["_id"].map(lp._txt) == ""
         ed.loc[sin, "_id"] = [f"PP-{uuid.uuid4().hex[:8].upper()}" for _ in range(int(sin.sum()))]

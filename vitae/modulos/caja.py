@@ -73,7 +73,8 @@ EMERGENCIA = "Fondo de emergencia"
 CAJAS_INTERNAS = {"caja_vmr": [EFECTIVO, MERCADO_PAGO, MEDICACION, EMERGENCIA]}
 # Frascos con monto a devolver (cargados a mano): una pestaña por caja, p. ej. ``caja_vmr_frascos``.
 COLS_METAS = ["caja", "frasco", "a_devolver", "moneda", "nota", "actualizado_por", "actualizado_el"]
-FRASCOS_BASE = {"caja_vmr": {MERCADO_PAGO: ["Reserva"]}}
+EFECTIVO_MEDICACION = "Efectivo Medicación"  # parte del Efectivo de Caja VMR: cobros de medicación en efectivo
+FRASCOS_BASE = {"caja_vmr": {MERCADO_PAGO: ["Reserva"], EFECTIVO: [EFECTIVO_MEDICACION]}}
 TRANSFERENCIA = "Transferencia"
 FRASCO = "Frasco"
 FONDO_RUBRO = {ALQUILERES: "#E4F1D8", GASTOS_COMUNES: "#FBE4D8", GENERAL: "transparent"}
@@ -932,7 +933,7 @@ def avance_frascos(d: pd.DataFrame, metas: pd.DataFrame | None, tabla: str, caja
     filas = []
     for f in nombres:
         g = m[m["frasco"] == f]
-        meta = numero(g.iloc[0]["a_devolver"]) if len(g) else 0.0
+        meta = (numero(g.iloc[0]["a_devolver"]) or 0.0) if len(g) else 0.0  # frasco sin monto: 0
         hay = float(fr.get(f, 0.0))
         filas.append({"frasco": f, "nota": g.iloc[0]["nota"] if len(g) else "", "a_devolver": round(meta, 2),
                       "acumulado": round(hay, 2), "falta": round(max(meta - hay, 0.0), 2) if meta else 0.0,
@@ -955,7 +956,7 @@ def aplicar_metas(metas: pd.DataFrame | None, editado: pd.DataFrame, *, caja: st
             return m, f"El frasco «{f}» está dos veces."
         vistos.add(f.lower())
         v = r.get("A devolver")
-        monto = 0.0 if v is None or (isinstance(v, float) and v != v) else numero(v)
+        monto = 0.0 if v is None or (isinstance(v, float) and v != v) else (numero(v) or 0.0)
         if monto < 0:
             return m, f"«{f}»: el monto no puede ser negativo."
         nota = "" if r.get("Nota") is None or (isinstance(r.get("Nota"), float) and r.get("Nota") != r.get("Nota")) \
@@ -1016,6 +1017,9 @@ def distribucion_html(d: pd.DataFrame, mes: str, tabla: str, cajas: list[str], t
                       metas: pd.DataFrame | None = None) -> str:
     """Cómo se reparte el total entre las cajas internas (y, dentro de cada una, entre disponible y frascos)."""
     tot = resumen_total(d, mes, "ARS", cajas)
+    usd = resumen_total(d, mes, "USD", cajas)
+    hay_usd = {c for c, r in usd["por_caja"].items()
+               if r["movimientos"] or abs(r["saldo"]) > 0.004 or abs(r["inicial"]) > 0.004}
     hasta = _hasta_mes(mes)
     positivo = sum(max(r["saldo"], 0.0) for r in tot["por_caja"].values()) or 1.0
     barra = "".join(f'<i style="width:{max(r["saldo"], 0.0) / positivo * 100:.2f}%;background:{COLOR_CAJA.get(c, "#999")}" '
@@ -1040,11 +1044,22 @@ def distribucion_html(d: pd.DataFrame, mes: str, tabla: str, cajas: list[str], t
             if len(av) and av["a_devolver"].sum() > 0:
                 lineas.append(f'<div class="sep"><span>A devolver</span><b>{pesos(float(av["a_devolver"].sum()))}</b></div>')
                 lineas.append(f'<div><span>Falta juntar</span><b class="s">{pesos(float(av["falta"].sum()))}</b></div>')
+        dolares = ""
+        if c in hay_usd:  # la parte en dólares de la caja, aparte (nunca sumada a los pesos)
+            u = usd["por_caja"][c]
+            dolares = f'<div class="vu">{dinero(u["saldo"], "USD")}</div>'
+            lineas.append(f'<div class="sep"><span>Entradas</span><b class="e">{dinero(u["entradas_propias"], "USD")}</b></div>')
+            lineas.append(f'<div><span>Salidas</span><b class="s">{dinero(u["salidas_propias"], "USD")}</b></div>')
+            fr_u = {f: v for f, v in frascos(d, c, tabla, hasta, "USD").items() if abs(v) > 0.004}
+            if fr_u:
+                lineas.append(f'<div><span>Disponible</span><b>{dinero(u["saldo"] - sum(fr_u.values()), "USD")}</b></div>')
+                lineas += [f'<div><span>🫙 {html.escape(f)}</span><b>{dinero(v, "USD")}</b></div>' for f, v in fr_u.items()]
         tarjetas.append(
             f'<div class="cj-caja" style="border-top-color:{color}"><div class="n"><i style="background:{color}"></i>'
-            f'{html.escape(c)}<em>{pct:.0f}%</em></div><div class="v">{pesos(r["saldo"])}</div>'
+            f'{html.escape(c)}<em>{pct:.0f}%</em></div><div class="v">{pesos(r["saldo"])}</div>{dolares}'
             f'<div class="d">{"".join(lineas)}</div></div>')
-    return (f'<div class="cj-dist"><div class="cj-dist-cab"><b>{html.escape(titulo)} · {pesos(tot["saldo"])}</b>'
+    total_usd = f' · {dinero(usd["saldo"], "USD")}' if hay_usd else ""
+    return (f'<div class="cj-dist"><div class="cj-dist-cab"><b>{html.escape(titulo)} · {pesos(tot["saldo"])}{total_usd}</b>'
             f'<span>{"hasta hoy" if mes >= str(pd.Period(date.today(), freq="M")) else "al cierre de " + nombre_mes(mes).lower()}'
             f'</span></div><div class="cj-barra">{barra}</div><div class="cj-cajas">{"".join(tarjetas)}</div></div>')
 
@@ -1063,6 +1078,7 @@ _CSS = """
 .cj-caja .n i{width:9px;height:9px;border-radius:50%;display:inline-block}
 .cj-caja .n em{margin-left:auto;font-style:normal;font-weight:600;color:#8A7F85;letter-spacing:0}
 .cj-caja .v{font-size:1.35rem;font-weight:750;color:#1F1A1D;margin:.15rem 0 .35rem;font-variant-numeric:tabular-nums}
+.cj-caja .vu{font-size:1rem;font-weight:700;color:#2F6B4F;margin:-.3rem 0 .35rem;font-variant-numeric:tabular-nums}
 .cj-caja .d div{display:flex;justify-content:space-between;gap:.5rem;font-size:.8rem;color:#6E6268;padding:.08rem 0}
 .cj-caja .d b{font-weight:600;color:#3A3236;font-variant-numeric:tabular-nums}
 .cj-caja .d b.e{color:#2F7D4F}.cj-caja .d b.s{color:#A33B4C}
@@ -1440,10 +1456,6 @@ def render_caja(
         if multi and not es_total and (r.get("transf_entrada") or r.get("transf_salida")):
             st.caption(f":material/swap_horiz: Las entradas y salidas incluyen transferencias con otras cajas: "
                        f"entró {pesos(r['transf_entrada'])} · salió {pesos(r['transf_salida'])}.")
-        ru = _resumen("USD")
-        if ru["movimientos"] or abs(ru["inicial"]) > 0.004:
-            st.caption(f":material/attach_money: {et['dolares']}: saldo **{dinero(ru['saldo'], 'USD')}** "
-                       f"(entró {dinero(ru['entradas'], 'USD')} · salió {dinero(ru['salidas'], 'USD')}).")
         for c_ in (cajas if es_total else [vista if multi else None]):
             lb = libro(de_caja(d, c_) if c_ else d, "ARS")
             dif = lb[(lb["mes"] == mes) & (lb["diferencia"].abs() > 0.009)]

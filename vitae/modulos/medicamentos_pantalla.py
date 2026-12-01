@@ -165,7 +165,7 @@ def _entregar(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame, 
                                file_name=f"remito_{r0['remito'].zfill(5)}.pdf", mime="application/pdf",
                                icon=":material/picture_as_pdf:", key=f"{K}_rem_ult", on_click="ignore", type="primary")
             if r0["ref_cobro"] and r0["ref_cobro"] != md.TABLA_BANCO:
-                _boton_recibo(st, ctx, r0["ref_cobro"], a2, f"{K}_rec_ult")
+                _boton_recibo(st, ctx, r0["ref_cobro"], a2, f"{K}_rec_ult", r0["entrega_id"])
     modalidad = st.segmented_control("Modalidad", md.MODALIDADES, default=md.PARTICULAR, key=f"{K}_en_mod") or md.PARTICULAR
     c1, c2, c3 = st.columns([1.6, 1.2, 1])
     paciente = c1.text_input("Paciente", key=f"{K}_en_pac", placeholder="APELLIDO, NOMBRE")
@@ -206,13 +206,26 @@ def _entregar(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame, 
         if modalidad != md.PARTICULAR:
             pv = pv.drop(columns=["Precio", "Importe"])
         st.dataframe(pv, hide_index=True, use_container_width=True, column_config=_num_cfg(st, ["Precio", "Importe"]))
-    forma, devolver = "", None
+    forma, devolver, dolares, cot_v = "", None, 0.0, 0.0
     if modalidad == md.PARTICULAR:
         f1, f2 = st.columns([1.2, 1])
         forma = f1.radio("Pagó", md.FORMAS_COBRO, horizontal=True, key=f"{K}_en_forma",
-                         format_func=lambda f: "Efectivo (recibo en Caja Administración)" if f == md.EFECTIVO
-                         else "Banco (Banco Macro VMR)")
+                         format_func={md.EFECTIVO: "Efectivo $", md.EFECTIVO_USD: "Efectivo US$",
+                                      md.BANCO: "Banco (Banco Macro VMR)"}.get)
         f2.metric("Total", md.pesos(total))
+        if forma == md.EFECTIVO_USD:
+            from vitae.modulos import cotizacion as cz
+
+            try:
+                cot = cz.actual(ctx["leer"], ctx["guardar"])
+            except Exception:
+                cot = {"venta": None}
+            cot_v = float(cot.get("venta") or 0.0)
+            u1, u2 = st.columns([1, 1.2])
+            sugerido = round(total / cot_v, 2) if cot_v and total else 0.0
+            dolares = u1.number_input("Dólares recibidos", min_value=0.0, step=1.0, value=sugerido,
+                                      key=f"{K}_en_usd_{round(total, 2)}_{cot_v}", format="%.2f")
+            u2.markdown(f"Dólar blue Salta (venta): **{md.pesos(cot_v)}**" if cot_v else "Sin cotización del dólar.")
     elif modalidad == md.PRESTAMO:
         devolver = st.date_input("Devolver antes del", value=fecha_ + timedelta(days=md.DIAS_PRESTAMO), format="DD/MM/YYYY",
                                  key=f"{K}_en_dev")
@@ -231,7 +244,9 @@ def _entregar(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame, 
 
             m2, extra, _, err = md.registrar_cobro(m2, res["entrega_id"], forma=forma, caja=ctx["leer"](ca.TABLA),
                                                    caja_hist=ctx["leer"](ca.TABLA_HISTORIAL),
-                                                   banco=ctx["leer"](md.TABLA_BANCO), usuario=ctx["usuario"])
+                                                   banco=ctx["leer"](md.TABLA_BANCO), usuario=ctx["usuario"],
+                                                   caja_vmr=ctx["leer"](md.TABLA_CAJA_VMR), dolares=dolares,
+                                                   cotizacion=cot_v)
             if err:
                 st.error(err)
                 return
@@ -244,7 +259,22 @@ def _entregar(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame, 
     _historial_entregas(st, ctx, d, mov)
 
 
-def _boton_recibo(st: Any, ctx: dict[str, Any], caja_id: str, donde: Any, key: str) -> None:
+def _boton_recibo(st: Any, ctx: dict[str, Any], caja_id: str, donde: Any, key: str, entrega_id: str = "") -> None:
+    if caja_id == md.TABLA_CAJA_VMR:  # cobros en efectivo desde dic-2026: recibo de Caja VMR
+        try:
+            from vitae.modulos import caja as cj
+            from vitae.modulos import recibos as rc
+
+            raw = ctx["leer"](md.TABLA_CAJA_VMR)
+            pos = md.cobro_en_caja_vmr(raw, entrega_id)
+            if pos is not None:
+                datos = rc.datos_recibo(cj.preparar(raw.iloc[[pos]]).iloc[0], tabla=md.TABLA_CAJA_VMR, fila=pos)
+                donde.download_button(f"Recibo N° {datos['numero']} (PDF)", data=rc.pdf_recibo(datos, ctx.get("logo")),
+                                      file_name=f"recibo_{datos['numero']}.pdf", mime="application/pdf", key=key,
+                                      icon=":material/receipt:", on_click="ignore")
+        except Exception:
+            pass
+        return
     try:
         from vitae.modulos import caja_administracion as ca
         from vitae.modulos import recibos as rc
@@ -285,13 +315,14 @@ def _historial_entregas(st: Any, ctx: dict[str, Any], d: pd.DataFrame, mov: pd.D
                            file_name=f"remito_{sel.iloc[0]['remito'].zfill(5)}.pdf", mime="application/pdf",
                            icon=":material/picture_as_pdf:", on_click="ignore")
         if sel.iloc[0]["ref_cobro"] and sel.iloc[0]["ref_cobro"] != md.TABLA_BANCO:
-            _boton_recibo(st, ctx, sel.iloc[0]["ref_cobro"], h2, f"{K}_hi_rec")
+            _boton_recibo(st, ctx, sel.iloc[0]["ref_cobro"], h2, f"{K}_hi_rec", eid)
         motivo = st.text_input("Motivo para anular", key=f"{K}_hi_mot")
         if st.button("Anular entrega", icon=":material/undo:", key=f"{K}_hi_anular"):
             from vitae.modulos import caja_administracion as ca
 
             m2, extra, err = md.anular_entrega(mov, eid, motivo, usuario=ctx["usuario"], caja=ctx["leer"](ca.TABLA),
-                                               caja_hist=ctx["leer"](ca.TABLA_HISTORIAL), banco=ctx["leer"](md.TABLA_BANCO))
+                                               caja_hist=ctx["leer"](ca.TABLA_HISTORIAL), banco=ctx["leer"](md.TABLA_BANCO),
+                                               caja_vmr=ctx["leer"](md.TABLA_CAJA_VMR))
             if err:
                 st.error(err)
             else:
