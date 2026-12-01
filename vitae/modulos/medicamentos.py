@@ -1101,6 +1101,66 @@ def pdf_stock(st_: pd.DataFrame, *, hoy: date | None = None, logo: Any = None) -
     return buf.getvalue()
 
 
+def lista_venta(cat: pd.DataFrame) -> pd.DataFrame:
+    """Medicamentos activos con su precio de venta (el que se cobra al paciente particular)."""
+    c = normalizar_catalogo(cat)
+    c = c[c["activo"].str.upper() != "NO"]
+    t = pd.DataFrame({"med_id": c["id"], "Medicamento": c["nombre"], "Precio de venta": c["precio_venta"].map(numero),
+                      "Actualizado": c["fecha_precio"]})
+    return t.sort_values("Medicamento", key=lambda s_: s_.map(lambda v: _sin_acentos(v).lower())).reset_index(drop=True)
+
+
+def pdf_precios_venta(cat: pd.DataFrame, *, hoy: date | None = None, logo: Any = None) -> bytes:
+    """Lista de precios de venta de los medicamentos (sin costos)."""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.pdfgen import canvas
+
+    hoy = hoy or date.today()
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    ancho, alto = A4
+    c.setTitle(f"Precios de venta medicamentos {hoy:%d-%m-%Y}")
+    img = _logo(logo)
+    m = 14 * mm
+    y = _encabezado(c, ancho, alto, "PRECIOS DE VENTA · MEDICAMENTOS DE FERTILIDAD",
+                    f"Vitae Medicina Reproductiva · vigentes al {hoy:%d/%m/%Y}", img)
+    t = lista_venta(cat)
+    t = t[t["Precio de venta"] > 0]
+
+    def cabecera(y_: float) -> float:
+        c.setFillColor(colors.HexColor("#F4F1F3"))
+        c.rect(m, y_ - 2 * mm, ancho - 2 * m, 7 * mm, stroke=0, fill=1)
+        c.setFillColor(colors.HexColor("#5E1A39"))
+        c.setFont("Helvetica-Bold", 9.5)
+        c.drawString(m + 2 * mm, y_, "Medicamento")
+        c.drawRightString(ancho - m - 2 * mm, y_, "Precio de venta")
+        return y_ - 8 * mm
+
+    y = cabecera(y)
+    if t.empty:
+        c.setFont("Helvetica", 11)
+        c.drawString(m, y, "Sin precios de venta cargados.")
+    for nombre, precio in zip(t["Medicamento"], t["Precio de venta"]):
+        if y < 20 * mm:
+            c.showPage()
+            y = cabecera(alto - m)
+        c.setFillColor(colors.HexColor("#1F1A1D"))
+        c.setFont("Helvetica", 10)
+        c.drawString(m + 2 * mm, y, str(nombre)[:70])
+        c.setFont("Helvetica-Bold", 10.5)
+        c.drawRightString(ancho - m - 2 * mm, y, pesos(float(precio)))
+        c.setStrokeColor(colors.HexColor("#E8E3E6"))
+        c.line(m, y - 2 * mm, ancho - m, y - 2 * mm)
+        y -= 6.8 * mm
+    c.setFont("Helvetica-Oblique", 8)
+    c.setFillColor(colors.HexColor("#8A7F85"))
+    c.drawString(m, 10 * mm, "Precios sujetos a cambios sin previo aviso.")
+    c.save()
+    return buf.getvalue()
+
+
 def pdf_remito(filas: pd.DataFrame, *, logo: Any = None) -> bytes:
     """Remito de entrega (como «Control entrega medicamentos»): fecha, paciente, lote, descripción,
     vencimiento, cantidad y firmas."""
