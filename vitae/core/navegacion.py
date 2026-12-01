@@ -12,6 +12,9 @@ EMPRESAS = {
 }
 
 GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
+    ("Análisis", [
+        ("Evolución anual", ":material/query_stats:"),
+    ]),
     ("Facturación y cobros", [
         ("Prácticas VMR", ":material/receipt_long:"),
         ("Prácticas VM", ":material/receipt_long:"),

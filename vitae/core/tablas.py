@@ -101,6 +101,22 @@ MODULES: Dict[str, Dict[str, Any]] = {
     
     ],
   },
+    "Evolución anual": {
+        "table": "evolucion_indices",
+        "empresa": "VITAE",
+        "tipo": "evolucion",
+        "descripcion": "Evolución año contra año de todos los números de Vitae (VMR, VM y total) en pesos, pesos "
+                       "ajustados por inflación (IPC del INDEC) y dólares. La pestaña guarda la inflación mensual y el "
+                       "dólar promedio de cada mes.",
+        "fields": [
+            ("mes", "text", True),
+            ("inflacion", "number", False),
+            ("dolar_oficial", "money", False),
+            ("dolar_blue", "money", False),
+            ("origen", "text", False),
+            ("actualizado_el", "text", False),
+        ],
+    },
     "Foja Quirúrgica": {
         "table": "foja_quirurgica",
         "empresa": "VM",
