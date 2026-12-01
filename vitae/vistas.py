@@ -21858,6 +21858,29 @@ def render_facturacion_pro(
             _vitae_render_error("No pude abrir Tareas Pendientes.", exc, context="tareas_pendientes")
         return
 
+    # EVOLUCIÓN ANUAL: todos los números de Vitae año contra año (pesos, pesos ajustados por IPC y dólares), con la
+    # misma lectura de cada módulo (vitae/modulos/evolucion.py). La pestaña evolucion_indices guarda inflación y dólar.
+    if str(table).lower() == "evolucion_indices":
+        from vitae.core.config import LOGO_PATH
+        from vitae.modulos import evolucion_pantalla as _evp
+
+        def _evo_guardar_auto(df_nuevo: pd.DataFrame) -> None:
+            with _permisos_fn.sistema():  # la búsqueda automática de inflación y dólar la hace la app
+                sync_df_to_sheet(table, df_nuevo)
+
+        try:
+            _evp.render(st, leer=get_df,
+                        preparadores={"honorarios": _hon_preparar, "gine": _gv_cargar},
+                        leer_indices=lambda: df_base,
+                        guardar_indices=lambda df_nuevo: sync_df_to_sheet(table, df_nuevo),
+                        guardar_auto=_evo_guardar_auto, es_admin=_auth_is_admin(),
+                        logo=LOGO_PATH if LOGO_PATH.exists() else None)
+        except Exception as exc:
+            if type(exc).__name__ in {"RerunException", "StopException"}:
+                raise
+            _vitae_render_error("No pude abrir la Evolución anual.", exc, context="evolucion_anual")
+        return
+
     # FOJA QUIRÚRGICA (VM): la carpeta de la cirugía digital. Cada profesional completa su hoja según su rol
     # (pestaña foja_profesionales); su firma (imagen) va sola en el PDF; se escribe por fila (foja.AlmacenSheets).
     if str(table).lower() == "foja_quirurgica":
