@@ -203,7 +203,14 @@ def _rubro_inferido(concepto: str) -> str:
 # Lectura de la caja
 # ---------------------------------------------------------------------------
 def preparar(raw: pd.DataFrame | None, *, dolar_por_texto: bool = False) -> pd.DataFrame:
-    """Una fila por fila de la pestaña (mismo índice), con los valores ya leídos."""
+    """Una fila por fila de la pestaña (mismo índice), con los valores ya leídos.
+
+    Banco con extracto importado (columna ``fuente`` = «Extracto», Banco Macro VMR): el extracto manda, se cuentan
+    sólo sus filas; lo que anotó la app queda como previsto para conciliar (``banco_macro.previstos``)."""
+    if isinstance(raw, pd.DataFrame) and not raw.empty and "fuente" in raw.columns:
+        del_extracto = raw["fuente"].map(_texto).str.strip().str.lower().eq("extracto")
+        if del_extracto.any():
+            raw = raw[del_extracto]
     if raw is None or not isinstance(raw, pd.DataFrame) or raw.empty:
         return pd.DataFrame(columns=["_fecha", "_mes", "_concepto", "_entrada", "_salida", "_moneda", "_rubro",
                                      "_quien", "_obs", "_medio", "_inicial", "_orden", "_cuenta", "_frasco",
