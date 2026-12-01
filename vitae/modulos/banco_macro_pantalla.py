@@ -10,7 +10,7 @@ import pandas as pd
 from vitae.modulos import banco_macro as bm
 
 K = "bmacro"
-SECCIONES = ["Resumen", "Movimientos", "Conciliación", "Cobros de obras sociales", "Importar"]
+SECCIONES = ["Resumen", "Análisis", "Movimientos", "Conciliación", "Cobros de obras sociales", "Importar"]
 _COLOR = {"Sin asociar": "🟡", bm.ASOCIADO: "🟢", bm.REVISADO: "⚪"}
 
 
@@ -39,6 +39,10 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
         return
     if seccion == "Resumen":
         _resumen(st, ctx, m, p, enlaces)
+    elif seccion == "Análisis":
+        from vitae.modulos import banco_macro_analisis_pantalla as bap
+
+        bap.render(st, m=m, leer=leer, hoy=hoy)
     elif seccion == "Movimientos":
         _movimientos(st, ctx, m, p, enlaces)
     elif seccion == "Conciliación":
@@ -353,7 +357,7 @@ def _asociado(st: Any, ctx: dict[str, Any], practicas_raw: pd.DataFrame | None, 
 # Importar
 # ---------------------------------------------------------------------------
 def _importar(st: Any, ctx: dict[str, Any], raw: pd.DataFrame | None) -> None:
-    archivo = st.file_uploader("Extracto del Banco Macro (Últimos Movimientos)", type=["xls", "xlsx", "csv"],
+    archivo = st.file_uploader("Extracto del Banco Macro (Últimos Movimientos)", type=["xls", "xlsx", "csv", "pdf"],
                                key=f"{K}_up_{st.session_state.get(f'{K}_upv', 0)}")
     if archivo is None:
         return

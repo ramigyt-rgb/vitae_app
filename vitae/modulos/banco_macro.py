@@ -127,8 +127,38 @@ def _fecha(v: Any) -> pd.Timestamp:
 # ---------------------------------------------------------------------------
 # Lectura del extracto
 # ---------------------------------------------------------------------------
+_LINEA_PDF = re.compile(r"^(\d{2}/\d{2}/\d{4}) (\S+) (\d+) (.*?) ?\$ ?(-?[\d.]+,\d{2}) \$ ?(-?[\d.]+,\d{2})\s*$")
+
+
+def _filas_pdf(contenido: bytes) -> list[list[Any]]:
+    """PDF «Últimos Movimientos» del Macro (lo único que da para meses anteriores) → las mismas filas que el Excel.
+    Los renglones que van con otro (IVA de una comisión) vienen con espacios de más antes del concepto."""
+    from pypdf import PdfReader
+
+    lector = PdfReader(io.BytesIO(contenido))
+    lineas = [ln for pag in lector.pages for ln in (pag.extract_text() or "").splitlines()]
+    texto = "\n".join(lineas)
+    filas: list[list[Any]] = []
+    tipo = next((ln.strip() for ln in lineas if _norm(ln) in ("cuenta corriente", "caja de ahorro")), "")
+    cuenta = re.search(r"(?m)^\s*(\d{12,20})\s*$", texto)
+    moneda = re.search(r"(?m)^\s*(PESOS|DOLARES|DÓLARES)\s*$", texto, flags=re.I)
+    filas += [["Tipo", tipo], ["Número", cuenta.group(1) if cuenta else ""], ["Moneda", moneda.group(1) if moneda else ""],
+              ["Fecha", "Nro. de Referencia", "Causal", "Concepto", "Importe", "Saldo"]]
+    for ln in lineas:
+        r = _LINEA_PDF.match(ln.rstrip())
+        if r:
+            filas.append([r.group(1), r.group(2), r.group(3), r.group(4).rstrip(), r.group(5), r.group(6)])
+    for ln in lineas:
+        t = ln.strip()
+        if t.lower().startswith("fecha de descarga") or t.lower().startswith("empresa:"):
+            filas.append([re.sub(r"\s+\d+ de \d+$", "", t)])
+    return filas
+
+
 def _filas(nombre: str, contenido: bytes) -> list[list[Any]]:
     n = nombre.lower()
+    if n.endswith(".pdf") or contenido[:5] == b"%PDF-":
+        return _filas_pdf(contenido)
     if n.endswith(".csv") or n.endswith(".txt"):
         texto = contenido.decode("utf-8", errors="ignore") if b"\xef\xbb\xbf" in contenido[:3] or True else ""
         sep = ";" if texto.count(";") > texto.count(",") else ","
@@ -258,6 +288,8 @@ def rubro_de(causal: Any, concepto: Any, importe: float, cuit_empresa: str = "")
     propio = bool(cuit_empresa) and cuit_empresa in _txt(concepto).replace("-", "")
     if propio or "numero de operacion" in t or c in ("4333", "4334", "4604"):
         return R_PROPIA
+    if (t.startswith("ccerr") or c == "3956") and importe > 0:  # AVALIAN, IPS: cobros de obras sociales
+        return R_OS
     if t.startswith("tef datanet pr") or c == "2027":
         return R_OS if importe > 0 else R_TR_OUT
     if "transf" in t or "tef" in t:
@@ -285,7 +317,7 @@ def destino_transferencia(concepto: Any) -> str:
 def obra_social_de(concepto: Any) -> str:
     """«TEF DATANET PR OSDE ORG SERV DIRE 30546741253» → «OSDE ORG SERV DIRE»."""
     t = re.sub(r"(?<!\d)\d{11}(?!\d)", "", _txt(concepto))
-    t = re.sub(r"^\s*TEF\s+DATANET\s+PR\s+", "", t, flags=re.I)
+    t = re.sub(r"^\s*(TEF\s+DATANET\s+PR|CCERR)\s+", "", t, flags=re.I)
     return re.sub(r"\s+", " ", t).strip()
 
 
@@ -324,9 +356,17 @@ def es_armada(raw: pd.DataFrame) -> pd.Series:
     return es_extracto(raw) & (c.str.startswith(INICIAL) | c.str.startswith(HUECO))
 
 
+def clave_corta(c: Any) -> str:
+    """Clave sin el concepto (el PDF del banco lo corta): fecha|referencia|causal|importe|saldo."""
+    p = _txt(c).split("|")
+    return "|".join(p[:3] + p[-2:]) if len(p) >= 6 else _txt(c)
+
+
 def _nuevos(raw: pd.DataFrame | None, leido: dict[str, Any]) -> pd.DataFrame:
     m = leido["movimientos"]
-    return m[~m["clave"].isin(claves(raw))].reset_index(drop=True)
+    ya = claves(raw)
+    cortas = {clave_corta(c) for c in ya}
+    return m[~m["clave"].isin(ya) & ~m["clave"].map(clave_corta).isin(cortas)].reset_index(drop=True)
 
 
 def plan_importacion(raw: pd.DataFrame | None, leido: dict[str, Any]) -> dict[str, Any]:
