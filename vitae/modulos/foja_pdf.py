@@ -137,9 +137,6 @@ def _pagina(f: dict[str, Any], *, logo: Any, pie: str, borrador: bool):
                                anchor="sw")
             except Exception:
                 pass
-        canv.setFillColor(colors.HexColor(GRIS))
-        canv.setFont(b, 8.5)
-        canv.drawString(m + 53, y - 24, "Medical")
         canv.setFillColor(colors.HexColor(BORDO))
         canv.setFont(b, 13)
         canv.drawRightString(ancho - m, y - 12, "FOJA QUIRÚRGICA")
