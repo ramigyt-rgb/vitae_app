@@ -726,11 +726,13 @@ def corregir_stock(original: pd.DataFrame, editado: pd.DataFrame, cat: pd.DataFr
     def clave(med_id: str, lote: str, venc: str) -> tuple[str, str, str]:
         return med_id, _txt(lote).upper(), venc
 
-    def leer(r: pd.Series, n: int) -> tuple[tuple[str, str, str] | None, float, str]:
+    def leer(r: pd.Series, n: int, mid_original: str = "") -> tuple[tuple[str, str, str] | None, float, str]:
         nombre = _txt(r.get("Medicamento"))
         if not nombre:
             return None, 0.0, f"Fila {n}: falta el medicamento."
-        mid = por_nombre.get(nombre)
+        # El id resuelto (tabla de Sobrantes) o, si el nombre no cambió, el del renglón (aunque el catálogo lo
+        # llame distinto); si no, por el nombre del catálogo.
+        mid = _txt(r.get("_mid")) or mid_original or por_nombre.get(nombre)
         if mid is None:
             return None, 0.0, f"Fila {n}: «{nombre}» no está en la lista de medicamentos."
         vt = _txt(r.get("Vence"))
@@ -753,7 +755,11 @@ def corregir_stock(original: pd.DataFrame, editado: pd.DataFrame, cat: pd.DataFr
     e = editado.reset_index(drop=True)
     for n, r in e.iterrows():
         k_orig = r.get("_k")
-        nueva, cant, err = leer(r, n + 1)
+        mid_original = ""
+        if isinstance(k_orig, str) and k_orig in orig.index and \
+                _txt(r.get("Medicamento")) == _txt(orig.loc[k_orig, "Medicamento"]):
+            mid_original = _txt(orig.loc[k_orig, "med_id"])
+        nueva, cant, err = leer(r, n + 1, mid_original)
         if err:
             if (k_orig is None or (isinstance(k_orig, float) and k_orig != k_orig)) and not _txt(r.get("Medicamento")) \
                     and not numero(r.get("Contado")):
@@ -777,6 +783,107 @@ def corregir_stock(original: pd.DataFrame, editado: pd.DataFrame, cat: pd.DataFr
         if k_orig not in vistos:
             ajuste((o["med_id"], _txt(o["Lote"]), _txt(o["vencimiento"])), -float(numero(o["Sistema"])), "Baja en control físico")
     return ajustes, ""
+
+
+# ---------------------------------------------------------------------------
+# Sobrantes: su propia planilla (lo que se edita ahí es el stock de sobrantes)
+# ---------------------------------------------------------------------------
+TABLA_SOBRANTES = "med_sobrantes_notas"
+COLS_SOBRANTES = ["med_id", "lote", "vencimiento", "observacion", "actualizado_por", "actualizado_el"]
+
+
+def _clave_sob(med_id: Any, lote: Any, venc: Any) -> str:
+    v = vencimiento(venc) if _txt(venc) else pd.NaT
+    return f"{_txt(med_id)}|{_txt(lote).upper()}|{v.strftime('%Y-%m-%d') if pd.notna(v) else ''}"
+
+
+def normalizar_sobrantes(raw: pd.DataFrame | None) -> pd.DataFrame:
+    x = raw.copy() if isinstance(raw, pd.DataFrame) else pd.DataFrame()
+    for c in COLS_SOBRANTES:
+        if c not in x.columns:
+            x[c] = ""
+    return x[COLS_SOBRANTES].fillna("").astype(str).reset_index(drop=True)
+
+
+def tabla_sobrantes(d: pd.DataFrame, cat: pd.DataFrame, notas: pd.DataFrame | None = None) -> pd.DataFrame:
+    """La planilla de Sobrantes: un renglón por medicamento, lote y vencimiento con lo que hay."""
+    lt = lotes(d)
+    y = lt[lt["grupo"] == SOBRANTES].reset_index(drop=True)
+    nombre_cat = dict(zip(normalizar_catalogo(cat)["id"], normalizar_catalogo(cat)["nombre"]))
+    obs = {_clave_sob(r["med_id"], r["lote"], r["vencimiento"]): r["observacion"]
+           for _, r in normalizar_sobrantes(notas).iterrows()}
+    return pd.DataFrame({
+        "_k": [f"S{i}" for i in range(len(y))], "med_id": y["med_id"].astype(str),
+        "Medicamento": [nombre_cat.get(m) or n for m, n in zip(y["med_id"], y["medicamento"])],
+        "Cantidad": y["cantidad"].astype(float), "Lote": y["lote"].astype(str),
+        "Vence": y["venc_ts"].map(_venc_txt), "Observación": [obs.get(_clave_sob(m, l_, v), "") for m, l_, v in
+                                                              zip(y["med_id"], y["lote"], y["vencimiento"])],
+        "vencimiento": y["vencimiento"].astype(str), "Sistema": y["cantidad"].astype(float)})
+
+
+def aplicar_sobrantes(original: pd.DataFrame, editado: pd.DataFrame, cat: pd.DataFrame, mov: pd.DataFrame | None,
+                      notas: pd.DataFrame | None, *, usuario: str, fecha_: Any, ahora: str = ""
+                      ) -> tuple[dict[str, pd.DataFrame], list[dict[str, Any]], str]:
+    """Guarda la planilla de Sobrantes: cantidades, altas, bajas y cambios de medicamento, lote o vencimiento pasan a
+    ser ajustes del stock; un medicamento escrito que no está en la lista se suma solo. → (pestañas, ajustes, error)."""
+    c = normalizar_catalogo(cat)
+    e = editado.copy().reset_index(drop=True)
+    orig = original.set_index("_k") if len(original) else original
+    mids, nombres, nuevos = [], [], []
+    for _, r in e.iterrows():
+        nombre = re.sub(r"\s+", " ", _txt(r.get("Medicamento"))).strip()
+        k = r.get("_k")
+        if not nombre:
+            mids.append("")
+            nombres.append("")
+            continue
+        if isinstance(k, str) and len(orig) and k in orig.index and nombre == _txt(orig.loc[k, "Medicamento"]):
+            mids.append(_txt(orig.loc[k, "med_id"]))
+            nombres.append(nombre)
+            continue
+        mid = buscar_med(c, nombre)
+        if mid is None:
+            c, mid = alta_catalogo(c, nombre)
+            nuevos.append(nombre.upper())
+        mids.append(mid)
+        nombres.append(dict(zip(c["id"], c["nombre"])).get(mid, nombre))
+    e["_mid"] = mids
+    e["Medicamento"] = nombres
+    e["Contado"] = e.get("Cantidad")
+    ajustes, err = corregir_stock(original.assign(Contado=original.get("Sistema")), e, c, grupo=SOBRANTES)
+    if err:
+        return {}, [], err
+    pestanas: dict[str, pd.DataFrame] = {}
+    if ajustes:
+        m2, err2 = guardar_correccion(mov, ajustes, grupo=SOBRANTES, motivo="Sobrantes", usuario=usuario, fecha_=fecha_)
+        if err2:
+            return {}, [], err2
+        pestanas[TABLA] = m2
+    if nuevos:
+        pestanas[TABLA_CATALOGO] = c
+    # Observaciones: una por renglón que queda (por medicamento, lote y vencimiento).
+    sello = ahora or _ahora()
+    previas = {_clave_sob(r["med_id"], r["lote"], r["vencimiento"]): r for _, r in normalizar_sobrantes(notas).iterrows()}
+    filas = []
+    for _, r in e.iterrows():
+        if not r["_mid"] or not _txt(r.get("Observación")):
+            continue
+        cant = r.get("Cantidad")
+        if cant is None or (isinstance(cant, float) and cant != cant) or numero(cant) <= 0:
+            continue
+        v = vencimiento(r.get("Vence")) if _txt(r.get("Vence")) else pd.NaT
+        venc = v.strftime("%Y-%m-%d") if pd.notna(v) else ""
+        k = _clave_sob(r["_mid"], r.get("Lote"), venc)
+        antes = previas.get(k)
+        igual = antes is not None and _txt(antes["observacion"]) == _txt(r.get("Observación"))
+        filas.append({"med_id": r["_mid"], "lote": _txt(r.get("Lote")).upper(), "vencimiento": venc,
+                      "observacion": _txt(r.get("Observación")),
+                      "actualizado_por": antes["actualizado_por"] if igual else usuario,
+                      "actualizado_el": antes["actualizado_el"] if igual else sello})
+    nueva_notas = pd.DataFrame(filas, columns=COLS_SOBRANTES)
+    if not nueva_notas.equals(normalizar_sobrantes(notas)) and (len(nueva_notas) or len(normalizar_sobrantes(notas))):
+        pestanas[TABLA_SOBRANTES] = nueva_notas
+    return pestanas, ajustes, ""
 
 
 def guardar_correccion(mov: pd.DataFrame | None, ajustes: list[dict[str, Any]], *, grupo: str, motivo: str,

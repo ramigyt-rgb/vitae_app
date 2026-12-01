@@ -49,7 +49,7 @@ def _guardar(st: Any, ctx: dict[str, Any], pestanas: dict[str, pd.DataFrame], av
     corriente) lo hace la app."""
     from vitae.core import permisos
 
-    propias = {md.TABLA, md.TABLA_CATALOGO, md.TABLA_PRECIOS}
+    propias = {md.TABLA, md.TABLA_CATALOGO, md.TABLA_PRECIOS, md.TABLA_SOBRANTES}
     try:
         for t, df in pestanas.items():
             if t in propias:
@@ -456,7 +456,10 @@ def _minimos_grupo(st: Any, ctx: dict[str, Any], cat: pd.DataFrame, grupo: str, 
 
 
 def _control(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame, mov: pd.DataFrame) -> None:
-    grupo = st.segmented_control("Grupo", md.GRUPOS, default=md.FIV, key=f"{K}_co_grupo",
+    grupos = [g for g in md.GRUPOS if g != md.SOBRANTES]  # Sobrantes tiene su propia planilla
+    if st.session_state.get(f"{K}_co_grupo") not in grupos:
+        st.session_state.pop(f"{K}_co_grupo", None)
+    grupo = st.segmented_control("Grupo", grupos, default=md.FIV, key=f"{K}_co_grupo",
                                  label_visibility="collapsed") or md.FIV
     lt = md.lotes(d)
     y = lt[lt["grupo"] == grupo].reset_index(drop=True)
@@ -492,6 +495,10 @@ def _control(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame, m
             _guardar(st, ctx, {md.TABLA: m2}, f"Control de {grupo} guardado"
                      + (f": {len(ajustes)} cambio(s)." if ajustes else ", sin diferencias."))
     _minimos_grupo(st, ctx, cat, grupo, y)
+    _traspaso(st, ctx, lt, mov, grupo)
+
+
+def _traspaso(st: Any, ctx: dict[str, Any], lt: pd.DataFrame, mov: pd.DataFrame, grupo: str) -> None:
     if len(lt):
         with st.expander("Pasar de un grupo a otro"):
             otros = lt[lt["grupo"] == grupo]
@@ -515,6 +522,34 @@ def _control(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame, m
                     st.error(err)
                 else:
                     _guardar(st, ctx, {md.TABLA: m2}, f"{r['medicamento']} x{q:g} pasó a {hacia}.")
+
+
+def _sobrantes(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame, mov: pd.DataFrame) -> None:
+    """Planilla propia de Sobrantes: lo que se edita acá es el stock (se guarda al final con «Guardar»)."""
+    notas = md.normalizar_sobrantes(ctx["leer"](md.TABLA_SOBRANTES))
+    orig = md.tabla_sobrantes(d, cat, notas)
+    version = st.session_state.get(f"{K}_sb_v", 0)
+    cc = st.column_config
+    ed = st.data_editor(
+        orig, hide_index=True, use_container_width=True, num_rows="dynamic", key=f"{K}_sb_ed_{version}",
+        column_order=["Medicamento", "Cantidad", "Lote", "Vence", "Observación"],
+        column_config={"Medicamento": cc.TextColumn("Medicamento", required=True),
+                       "Cantidad": cc.NumberColumn("Cantidad", min_value=0, step=1, format="%g"),
+                       "Lote": cc.TextColumn("Lote"),
+                       "Vence": cc.TextColumn("Vence", help="Mes y año, por ejemplo 10/2026"),
+                       "Observación": cc.TextColumn("Observación")})
+    total = float(pd.to_numeric(ed["Cantidad"], errors="coerce").fillna(0).sum()) if len(ed) else 0.0
+    st.caption(f"{len(ed)} renglones · {total:g} unidades")
+    if st.button("Guardar", type="primary", icon=":material/save:", key=f"{K}_sb_ok"):
+        pest, ajustes, err = md.aplicar_sobrantes(orig, ed, cat, mov, notas, usuario=ctx["usuario"], fecha_=ctx["hoy"])
+        if err:
+            st.error(err)
+        elif not pest:
+            st.info("No hay cambios.")
+        else:
+            st.session_state[f"{K}_sb_v"] = version + 1
+            _guardar(st, ctx, pest, "Sobrantes guardados" + (f": {len(ajustes)} ajuste(s) de stock." if ajustes else "."))
+    _traspaso(st, ctx, md.lotes(d), mov, md.SOBRANTES)
 
 
 def _consumo(st: Any, ctx: dict[str, Any], d: pd.DataFrame) -> None:
@@ -676,7 +711,7 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
         v = md.valorizado(d, cat)
         kp.append(("Stock a costo", md.pesos(v["costo"], 0), f"a venta {md.pesos(v['venta'], 0)}"))
     _kpis(st, kp)
-    secciones = ["Stock", "Entregar", "Préstamos", "Ingresos", "Precios", "Control físico", "Consumo"]
+    secciones = ["Stock", "Entregar", "Préstamos", "Ingresos", "Precios", "Control físico", "Sobrantes", "Consumo"]
     if ctx["ve_costos"]:
         secciones += ["Análisis", "Configuración", "Importar"]
     seccion = st.segmented_control("Sección", secciones, default="Stock", key=f"{K}_seccion",
@@ -693,6 +728,8 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
         _precios(st, ctx, d, cat)
     elif seccion == "Control físico":
         _control(st, ctx, d, cat, mov)
+    elif seccion == "Sobrantes":
+        _sobrantes(st, ctx, d, cat, mov)
     elif seccion == "Consumo":
         _consumo(st, ctx, d)
     elif seccion == "Análisis":
