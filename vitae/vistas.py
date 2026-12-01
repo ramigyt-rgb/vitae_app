@@ -21947,6 +21947,15 @@ def render_facturacion_pro(
     # comunes—, quién u observación y lo que esté en dólares). El banco usa la
     # misma planilla que la caja: así el módulo y el Panel general cuentan igual.
     if str(table).lower() in ("caja_vm", "caja_vmr", "banco_galicia_vm"):
+        if str(table).lower() == "caja_vmr":  # pagos de Criopreservación (Mercado Pago / transferencia) para aceptar
+            try:
+                from vitae.modulos import crio_caja as _crio_caja
+
+                _crio_caja.render(st, leer=get_df, guardar=lambda t, df_nuevo: sync_df_to_sheet(t, df_nuevo),
+                                  usuario=str((_auth_current_user() or {}).get("usuario") or ""))
+            except Exception as exc:
+                if type(exc).__name__ in {"RerunException", "StopException"}:
+                    raise
         render_caja(
             df_base.copy(),
             tabla=str(table).lower(),
