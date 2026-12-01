@@ -243,13 +243,28 @@ def te_sin_valor(d: pd.DataFrame, procedimiento: Any, obra_social: Any, paciente
     return any(pd.isna(x) or abs((x - f0).days) <= fx.DIAS_TE_ASPIRACION for x in asp["_prestacion"])
 
 
+def valor_convenido(empresa: str | None, procedimiento: Any, obra_social: Any, fecha: Any = None) -> dict | None:
+    """El valor convenido vigente de la lista de precios de Presupuestos (práctica × obra social), o None."""
+    try:
+        from vitae.modulos import lista_precios as lp
+
+        lista = lp.lista_de(empresa)
+        return lista.convenido(procedimiento, obra_social, fecha) if lista is not None else None
+    except Exception:
+        return None
+
+
 def importe_sugerido(d: pd.DataFrame, procedimiento: str, obra_social: str, *, empresa: str | None = None,
                      fecha: Any = None, paciente: Any = None) -> float | None:
     """El importe más reciente para ese procedimiento y obra social (o sólo el procedimiento). Si la obra
     social usa los valores de otra (``VALORES_DE``), el de esa otra a ±45 días; si no hay, ninguno. En IPS /
-    AVALIAN, la TE de una paciente con aspiración folicular no lleva valor (0)."""
+    AVALIAN, la TE de una paciente con aspiración folicular no lleva valor (0). Si la práctica y la obra social están
+    en la lista de precios (valores convenidos), manda ese valor vigente a la fecha."""
     if te_sin_valor(d, procedimiento, obra_social, paciente, fecha):
         return 0.0
+    conv = valor_convenido(empresa, procedimiento, obra_social, fecha)
+    if conv:
+        return conv["valor"]
     ref = referencia_valores(empresa, obra_social)
     if ref:
         return importe_referencia(d, procedimiento, ref, fecha)[0]
@@ -270,6 +285,10 @@ def ayuda_importe(d: pd.DataFrame, procedimiento: str, obra_social: str, *, empr
     """El texto de ayuda del importe sugerido."""
     if te_sin_valor(d, procedimiento, obra_social, paciente, fecha):
         return "Sin valor: el importe va en la aspiración folicular de esta paciente."
+    conv = valor_convenido(empresa, procedimiento, obra_social, fecha)
+    if conv:
+        desde = f" desde el {pd.Timestamp(conv['desde']):%d/%m/%Y}" if conv.get("desde") else ""
+        return f"Valor convenido {conv['obra']} ({conv['practica']}){desde}: {pesos(conv['valor'], 0)}."
     ref = referencia_valores(empresa, obra_social)
     if ref:
         v, f = importe_referencia(d, procedimiento, ref, fecha)
