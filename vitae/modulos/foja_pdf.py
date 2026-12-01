@@ -107,6 +107,9 @@ def valor_txt(c: dict[str, Any], v: Any) -> str:
         return fj._txt(v).replace(".", ",")
     if t == "multi":
         return " · ".join(v or [])
+    if t == "consumo":
+        return " · ".join(f"{fj._txt(r.get('articulo'))} × {fj._txt(r.get('cantidad')).replace('.', ',')}"
+                          for r in (v or []))
     if t == "tabla" and c.get("en_linea"):
         return " · ".join(" ".join(fj._txt(r.get(col["k"])) for col in c["cols"] if fj._txt(r.get(col["k"])))
                           for r in (v or []))
@@ -399,14 +402,18 @@ def _parte(alm: Any, f: dict[str, Any], k: str, fila: dict[str, Any] | None, pro
     despues: list[Any] = []
     for c in p["campos"]:
         v = d.get(c["k"])
+        if c["t"] == "titulo":
+            continue
         if c["t"] == "tabla" and c.get("grafico"):
-            if v:
+            if v and len(v) >= 3:
                 despues.append(Spacer(1, 2 * esc))
                 despues.append(_grafico_signos(v, ancho, esc))
                 despues += _tabla_signos(c, v, ancho, e, esc)
+            elif v:
+                despues += _tabla_signos(c, v, ancho, e, esc)
             continue
         html = limpio(valor_txt(c, v)).replace("\n", "<br/>")
-        ancho_c = int(c.get("ancho", 4 if c["t"] in ("largo", "multi", "tabla") else 1))
+        ancho_c = int(c.get("ancho", 4 if c["t"] in ("largo", "multi", "tabla", "consumo") else 1))
         celdas.append((c["l"], html, ancho_c))
     g = _grilla(celdas, ancho, e, esc)
     if g is not None:

@@ -63,13 +63,13 @@ def _boton_pdf(st: Any, w: Any, clave: str, etiqueta: str, generar: Callable[[],
 # Formularios a partir de la definición de las partes (grilla de 4 columnas)
 # ---------------------------------------------------------------------------
 def _ancho(c: dict[str, Any]) -> int:
-    return int(c.get("ancho", 4 if c["t"] in ("largo", "multi", "tabla") else 1))
+    return int(c.get("ancho", 4 if c["t"] in ("largo", "multi", "tabla", "consumo") else 1))
 
 
 def _filas_de_campos(campos: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     filas, fila, usado = [], [], 0
     for c in campos:
-        if c["t"] in ("titulo", "tabla"):
+        if c["t"] in ("titulo", "tabla", "consumo"):
             if fila:
                 filas.append(fila)
             filas.append([c])
@@ -144,12 +144,50 @@ def _widget(w: Any, c: dict[str, Any], v: Any, key: str, deshabilitado: bool) ->
     return None
 
 
+def _consumo(st: Any, c: dict[str, Any], items: list[dict[str, Any]], key: str, catalogo: pd.DataFrame | None,
+             deshabilitado: bool) -> list[dict[str, Any]]:
+    """Tilde «Usado» + cantidad, con los artículos del Stock Quirófano. La plantilla trae el kit del procedimiento."""
+    cat = catalogo if isinstance(catalogo, pd.DataFrame) else pd.DataFrame(columns=["id_articulo", "articulo",
+                                                                                      "stock_quirofano", "unidad"])
+    nombres = list(dict.fromkeys(cat["articulo"]))
+    por_nombre = dict(zip(cat["articulo"], cat["id_articulo"]))
+    por_id = dict(zip(cat["id_articulo"], cat["articulo"]))
+    stock = dict(zip(cat["articulo"], cat["stock_quirofano"]))
+    filas = [{"usar": True, "articulo": por_id.get(i.get("id_articulo"), i.get("articulo", "")),
+              "cantidad": float(i.get("cantidad") or 1)} for i in items]
+    df = pd.DataFrame(filas or [], columns=["usar", "articulo", "cantidad"])
+    df["stock"] = df["articulo"].map(lambda a: stock.get(a))
+    st.markdown(f"**{c['l']}**")
+    if cat.empty:
+        st.caption("Farmacia no tiene artículos cargados.")
+    ed = st.data_editor(df, key=key, num_rows="dynamic", hide_index=True, use_container_width=True,
+                        disabled=True if deshabilitado else ["stock"],
+                        column_config={
+                            "usar": st.column_config.CheckboxColumn("Usado", default=True, width="small"),
+                            "articulo": st.column_config.SelectboxColumn("Artículo", options=nombres, required=True),
+                            "cantidad": st.column_config.NumberColumn("Cantidad", min_value=0.0, step=1.0, default=1.0,
+                                                                      format="%g", width="small"),
+                            "stock": st.column_config.NumberColumn("Stock Qx", format="%g", width="small"),
+                        })
+    out = []
+    for r in (ed.to_dict("records") if isinstance(ed, pd.DataFrame) else []):
+        nombre = fj._txt(r.get("articulo"))
+        if not nombre:
+            continue
+        out.append({"usar": r.get("usar") is not False and fj._txt(r.get("usar")).lower() not in ("false", "0"),
+                    "id_articulo": por_nombre.get(nombre, ""), "articulo": nombre, "cantidad": r.get("cantidad")})
+    return out
+
+
 def formulario(st: Any, campos: list[dict[str, Any]], datos: dict[str, Any], key: str,
-               deshabilitado: bool = False) -> dict[str, Any]:
+               deshabilitado: bool = False, catalogo: pd.DataFrame | None = None) -> dict[str, Any]:
     """Dibuja los campos (dentro de un st.form) y devuelve lo cargado."""
     valores: dict[str, Any] = {}
     for fila in _filas_de_campos(campos):
         c0 = fila[0]
+        if c0["t"] == "consumo":
+            valores[c0["k"]] = _consumo(st, c0, datos.get(c0["k"]) or [], f"{key}_{c0['k']}", catalogo, deshabilitado)
+            continue
         if c0["t"] == "titulo":
             st.markdown(f"##### {c0['l']}")
             continue
@@ -172,6 +210,8 @@ def lectura(st: Any, campos: list[dict[str, Any]], datos: dict[str, Any]) -> Non
     lineas = []
     for c in campos:
         v = datos.get(c["k"])
+        if c["t"] == "titulo":
+            continue
         if c["t"] == "tabla" and not c.get("en_linea"):
             if lineas:
                 st.markdown("\n".join(lineas))
@@ -311,6 +351,18 @@ def _parte(st: Any, alm: Any, ctx: fj.Contexto, f: dict[str, Any], k: str, fila:
                      f"{fila['actualizado_el'][11:16]}")
     st.markdown(" · ".join(linea))
     datos = fj.datos_hoja(alm, f, k, fila)
+    catalogo = None
+    if k == "consumo":
+        from vitae.modulos import foja_farmacia as ff
+
+        try:
+            catalogo = ff.catalogo(alm.leer(ff.T_STOCK))
+        except Exception:
+            catalogo = None
+    if fila is None and est == fj.SIN_EMPEZAR:
+        pl = fj.plantilla_para(alm, f, k)
+        if pl is not None:
+            st.caption(f"Viene completa con la plantilla «{pl['procedimiento']}»: corregí lo que haga falta.")
 
     if est == fj.NO_CORRESPONDE:
         st.info(f"No corresponde: {fila.get('motivo', '')}")
@@ -338,7 +390,7 @@ def _parte(st: Any, alm: Any, ctx: fj.Contexto, f: dict[str, Any], k: str, fila:
         if kver not in st.session_state:
             st.session_state[kver] = (fila or {}).get("actualizado_el", "")
         with st.form(f"{K}_form_{f['id']}_{k}", border=True):
-            vals = formulario(st, p["campos"], datos, f"{K}_h_{f['id']}_{k}")
+            vals = formulario(st, p["campos"], datos, f"{K}_h_{f['id']}_{k}", catalogo=catalogo)
             b1, b2 = st.columns(2)
             guardar = b1.form_submit_button("Guardar borrador", icon=":material/save:", use_container_width=True)
             confirmar = b2.form_submit_button("Confirmar", type="primary", icon=":material/task_alt:",
@@ -366,6 +418,18 @@ def _parte(st: Any, alm: Any, ctx: fj.Contexto, f: dict[str, Any], k: str, fila:
             with st.container(border=True):
                 lectura(st, p["campos"], datos)
 
+    if fila and est in (fj.BORRADOR, fj.CONFIRMADA) and (edita or ctx.es_admin or (
+            est == fj.CONFIRMADA and ctx.rol == p["rol"] and ctx.ve_foja(f))):
+        with st.popover("Guardar como plantilla", icon=":material/bookmark_add:"):
+            st.caption("Guarda lo último guardado de esta parte (sin datos del paciente ni horarios).")
+            proc_pl = st.text_input("Procedimiento", value=f.get("procedimiento", ""), key=f"{K}_pl_p_{f['id']}_{k}")
+            todos = st.checkbox("Para todos los profesionales", key=f"{K}_pl_t_{f['id']}_{k}")
+            if st.button("Guardar plantilla", key=f"{K}_pl_{f['id']}_{k}", type="primary"):
+                try:
+                    fj.guardar_plantilla(alm, ctx, f, k, datos, proc_pl, para_todos=todos)
+                    _aviso(st, f"Plantilla «{proc_pl}» guardada: la próxima foja de ese procedimiento abre completa.")
+                except Exception as exc:
+                    _error(st, exc)
     _boton_pdf(st, st, f"{f['id']}_{k}", f"PDF · {p['titulo']}", lambda: fp.pdf_parte(alm, f, k, logo=logo),
                f"{p['titulo']} {f['numero']}.pdf")
 
@@ -576,6 +640,33 @@ def _equipo(st: Any, alm: Any, ctx: fj.Contexto) -> None:
                 _error(st, exc)
 
 
+def _plantillas(st: Any, alm: Any, ctx: fj.Contexto) -> None:
+    pl = fj.plantillas(alm)
+    if pl.empty:
+        st.caption("Todavía no hay plantillas. Se guardan desde cualquier parte de una foja («Guardar como plantilla»).")
+        return
+    profs = fj.profesionales(alm)
+    nombre = dict(zip(profs["id"], profs["nombre"]))
+    vista = pd.DataFrame({
+        "Procedimiento": pl["procedimiento"],
+        "Parte": pl["parte"].map(lambda x: fh.POR_CLAVE[x]["titulo"] if x in fh.POR_CLAVE else x),
+        "Profesional": pl["profesional"].map(lambda x: nombre.get(x, "Todos") if x else "Todos"),
+        "Actualizada": pl["actualizado_el"].map(lambda x: f"{fj.fecha_ar(x)} {x[11:16]}"),
+        "Por": pl["actualizado_por"]})
+    st.dataframe(vista, hide_index=True, use_container_width=True)
+    et = {r["id"]: f"{r['procedimiento']} · {fh.POR_CLAVE.get(r['parte'], {}).get('titulo', r['parte'])} · "
+                   f"{nombre.get(r['profesional'], 'Todos') if r['profesional'] else 'Todos'}" for r in pl.to_dict("records")}
+    c1, c2 = st.columns([3, 1])
+    elegida = c1.selectbox("Borrar una plantilla", list(et), index=None, format_func=lambda x: et[x],
+                           key=f"{K}_pl_borrar", placeholder="Elegir")
+    if elegida and c2.button("Borrar", key=f"{K}_pl_borrar_b", use_container_width=True):
+        try:
+            fj.borrar_plantilla(alm, ctx, elegida)
+            _aviso(st, "Plantilla borrada.")
+        except Exception as exc:
+            _error(st, exc)
+
+
 def _historial(st: Any, alm: Any) -> None:
     h = alm.leer(fj.T_HIST)
     if h.empty:
@@ -596,7 +687,7 @@ def render(st: Any, *, alm: Any, usuario: str, es_admin: bool, leer_agenda: Call
     aviso = st.session_state.pop(f"{K}_aviso", None)
     if aviso:
         st.success(aviso)
-    secciones = ["Fojas", "Nueva foja"] + (["Equipo", "Historial"] if ctx.es_admin else [])
+    secciones = ["Fojas", "Nueva foja"] + (["Equipo", "Plantillas", "Historial"] if ctx.es_admin else [])
     ir_a = st.session_state.pop(f"{K}_ir_a", None)
     if ir_a in secciones:
         st.session_state[f"{K}_seccion"] = ir_a
@@ -612,5 +703,7 @@ def render(st: Any, *, alm: Any, usuario: str, es_admin: bool, leer_agenda: Call
         _nueva(st, alm, ctx, leer_agenda)
     elif seccion == "Equipo":
         _equipo(st, alm, ctx)
+    elif seccion == "Plantillas":
+        _plantillas(st, alm, ctx)
     elif seccion == "Historial":
         _historial(st, alm)

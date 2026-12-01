@@ -147,7 +147,16 @@ PARTES: list[dict[str, Any]] = [
          {"k": "drogas", "t": "tabla", "l": "Drogas y líquidos", "en_linea": True,
           "cols": [{"k": "hora", "l": "Hora", "t": "hora"}, {"k": "droga", "l": "Droga", "t": "opcion", "op": DROGAS},
                    {"k": "dosis", "l": "Dosis", "t": "texto"}]},
-         {"k": "signos", "t": "tabla", "l": "Signos vitales", "grafico": True,
+         {"k": "t_signos", "t": "titulo", "l": "Signos vitales"},
+         {"k": "ta_inicio", "t": "texto", "l": "TA inicio"},
+         {"k": "fc_inicio", "t": "numero", "l": "FC inicio"},
+         {"k": "sat_inicio", "t": "numero", "l": "Sat O₂ inicio"},
+         {"k": "estable", "t": "si_no", "l": "Hemodinamia estable"},
+         {"k": "ta_fin", "t": "texto", "l": "TA final"},
+         {"k": "fc_fin", "t": "numero", "l": "FC final"},
+         {"k": "sat_fin", "t": "numero", "l": "Sat O₂ final"},
+         {"k": "eventos", "t": "texto", "l": "Eventos"},
+         {"k": "signos", "t": "tabla", "l": "Registros intermedios (opcional)", "grafico": True,
           "cols": [{"k": "hora", "l": "Hora", "t": "hora"}, {"k": "tas", "l": "TAS", "t": "numero"},
                    {"k": "tad", "l": "TAD", "t": "numero"}, {"k": "fc", "l": "FC", "t": "numero"},
                    {"k": "sat", "l": "Sat O₂", "t": "numero"}, {"k": "co2", "l": "EtCO₂", "t": "numero"},
@@ -159,9 +168,24 @@ PARTES: list[dict[str, Any]] = [
           "filas": 2},
      ]},
 ]
+PARTES.append(
+    {"k": "consumo", "titulo": "Medicamentos y descartables", "corto": "Consumo", "rol": CIRCULANTE, "lado": 2,
+     "firma": "Circulante", "plantilla_de": "cirujano",
+     "campos": [
+         {"k": "items", "t": "consumo", "l": "Usados en la cirugía", "ancho": 4},
+         {"k": "observaciones", "t": "texto", "l": "Observaciones", "ancho": 4},
+     ]})
 POR_CLAVE = {p["k"]: p for p in PARTES}
 ORDEN = [p["k"] for p in PARTES]
-LADOS = {1: ("Cirujano", ["ingreso", "protocolo"]), 2: ("Anestesista", ["preanestesica", "anestesia"])}
+LADOS = {1: ("Cirujano", ["ingreso", "protocolo"]), 2: ("Anestesista", ["preanestesica", "anestesia", "consumo"])}
+# lo que nunca se copia a una plantilla (es de cada cirugía)
+NO_PLANTILLA = {"fecha", "hora", "hora_comienzo", "hora_termino", "inicio_anestesia", "inicio_cirugia",
+                "fin_cirugia", "fin_anestesia", "peso", "talla", "cirujano", "ayudante", "instrumentadora",
+                "circulante", "procedimiento", "anestesia", "signos", "ta_inicio", "fc_inicio", "sat_inicio",
+                "ta_fin", "fc_fin", "sat_fin", "eventos", "motivo", "enfermedad_actual", "antecedentes",
+                "medicacion", "alergias", "cirugias_previas", "medico_cabecera", "embarazo", "ayuno",
+                "observaciones", "enfermedades", "habitos", "experiencias", "asa", "mallampati",
+                "intubacion_dificil", "apertura_bucal", "dentadura", "laboratorio", "cardiologico"}
 
 
 def parte(k: str) -> dict[str, Any]:
