@@ -488,6 +488,7 @@ _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formular
                         "presupuestos_vmr_precios": "Presupuestos VMR", "presupuestos_vm_precios": "Presupuestos VM",
                         "farmacia_lotes": "Farmacia",
                         "caja_vmr_frascos": "Caja VMR",
+                        "banco_macro_cobros": "Banco Macro VMR",
                         "cuenta_corriente_vm_pagos": "Proveedores VM",
                         "foja_hojas": "Foja Quirúrgica", "foja_profesionales": "Foja Quirúrgica",
                         "foja_historial": "Foja Quirúrgica",
@@ -21919,6 +21920,23 @@ def render_facturacion_pro(
             if type(exc).__name__ in {"RerunException", "StopException"}:
                 raise
             _vitae_render_error("No pude abrir Criopreservación.", exc, context="criopreservacion")
+        return
+
+    # BANCO MACRO VMR: el extracto del banco manda (lectura del Excel del Macro, rubros, conciliación con lo que
+    # anota la app y cobros de obras sociales asociados a facturas de Prácticas VMR). Sólo administradores.
+    if str(table).lower() == "banco_macro_vmr":
+        if not _auth_is_admin():
+            st.error("Banco Macro VMR es sólo para administradores.")
+            return
+        from vitae.modulos import banco_macro_pantalla as _bmp
+
+        try:
+            _bmp.render(st, leer=get_df, guardar=lambda t, df_nuevo: sync_df_to_sheet(t, df_nuevo),
+                        usuario=str((_auth_current_user() or {}).get("usuario") or ""))
+        except Exception as exc:
+            if type(exc).__name__ in {"RerunException", "StopException"}:
+                raise
+            _vitae_render_error("No pude abrir Banco Macro VMR.", exc, context="banco_macro")
         return
 
     # PRESUPUESTOS VMR / VM: a pacientes particulares (IVA discriminado) u obras sociales (IVA incluido).
