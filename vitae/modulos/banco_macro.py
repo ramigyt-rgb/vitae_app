@@ -4,8 +4,11 @@
   mismo encabezado): cuenta, moneda, empresa (CUIT), y cada movimiento con fecha, N° de referencia, causal,
   concepto, importe (con signo) y saldo. Viene del más nuevo al más viejo; se guarda en orden.
 - **Pestaña** ``banco_macro_vmr`` (formato de ``caja.py``): cada movimiento del extracto es una fila con
-  ``fuente = Extracto`` y su clave (fecha, referencia, causal, concepto, importe, saldo): reimportar no duplica. La
-  primera importación agrega el SALDO INICIAL (el saldo antes del primer movimiento). Cuando hay extracto,
+  ``fuente = Extracto`` y su clave (fecha, referencia, causal, concepto, importe, saldo): reimportar no duplica. Se
+  pueden importar extractos más nuevos o más viejos en cualquier orden: cada importación reordena (``banco_orden``) y
+  vuelve a armar el SALDO INICIAL (el saldo antes del movimiento más viejo) y, si entre dos extractos faltan
+  movimientos, una fila «MOVIMIENTOS SIN IMPORTAR» por la diferencia (se va sola al importar ese período). Así la
+  suma de la pestaña siempre da el saldo del banco. Cuando hay extracto,
   ``caja.preparar`` cuenta **sólo** las filas del extracto: el saldo de la app = el del banco (Panel y Evolución
   también).
 - **Lo que anota la app** en la pestaña (pagos a proveedores por banco, cobros de medicamentos, crio aceptados…)
@@ -34,7 +37,9 @@ TABLA_COBROS = "banco_macro_cobros"
 EXTRACTO = "Extracto"
 COL_FUENTE, COL_CLAVE = "fuente", "banco_clave"
 EXTRAS = ["fuente", "banco_clave", "banco_ref", "causal", "saldo_banco", "rubro_banco", "cuit", "cuenta_banco",
-          "conciliado_con", "importado_el", "importado_por"]
+          "conciliado_con", "importado_el", "importado_por", "banco_orden"]
+INICIAL, HUECO = "INICIAL|", "HUECO|"  # filas que arma la app (no vienen del banco)
+CONCEPTO_HUECO = "MOVIMIENTOS SIN IMPORTAR"
 COLS_COBROS = ["id", "banco_clave", "fecha", "importe", "obra_social", "cuit", "facturas", "cobrado", "diferencia",
                "estado", "previo", "usuario", "creado_el", "anulado_por", "anulado_el"]
 ASOCIADO, REVISADO, ANULADO = "Asociado", "Revisado sin facturas", "Anulado"
@@ -311,82 +316,154 @@ def claves(raw: pd.DataFrame | None) -> set[str]:
     return set(raw.loc[es_extracto(raw), COL_CLAVE].map(_txt)) - {""}
 
 
-def plan_importacion(raw: pd.DataFrame | None, leido: dict[str, Any]) -> dict[str, Any]:
-    """Qué entra: movimientos nuevos (sin los que ya están), saldo inicial si es la primera vez y controles."""
+def es_armada(raw: pd.DataFrame) -> pd.Series:
+    """Filas del extracto que arma la app: SALDO INICIAL y movimientos sin importar."""
+    if COL_CLAVE not in raw.columns:
+        return pd.Series(False, index=raw.index, dtype=bool)
+    c = raw[COL_CLAVE].map(_txt)
+    return es_extracto(raw) & (c.str.startswith(INICIAL) | c.str.startswith(HUECO))
+
+
+def _nuevos(raw: pd.DataFrame | None, leido: dict[str, Any]) -> pd.DataFrame:
     m = leido["movimientos"]
-    ya = claves(raw)
-    nuevos = m[~m["clave"].isin(ya)].reset_index(drop=True)
+    return m[~m["clave"].isin(claves(raw))].reset_index(drop=True)
+
+
+def plan_importacion(raw: pd.DataFrame | None, leido: dict[str, Any]) -> dict[str, Any]:
+    """Qué entra: movimientos nuevos (sin los que ya están), cómo queda el saldo inicial y controles."""
+    m = leido["movimientos"]
+    nuevos = _nuevos(raw, leido)
     hay_extracto = bool(es_extracto(raw).any()) if isinstance(raw, pd.DataFrame) and len(raw) else False
-    primero = m.iloc[0]
-    inicial = round(float(primero["saldo"] - primero["importe"]), 2)
     cuentas = set(raw.loc[es_extracto(raw), "cuenta_banco"].map(_txt)) - {""} \
         if hay_extracto and "cuenta_banco" in raw.columns else set()
     aviso_cuenta = (f"El archivo es de la cuenta {leido['cuenta']} y lo importado antes es de {', '.join(cuentas)}."
                     if cuentas and leido["cuenta"] and leido["cuenta"] not in cuentas else "")
-    # Control de saldos: si ya había extracto, el saldo anterior al primer movimiento nuevo debe empalmar
-    previo = None
-    if hay_extracto and len(nuevos):
-        x = raw[es_extracto(raw)]
-        if "saldo_banco" in x.columns and len(x):
-            antes = x[pd.to_datetime(x["fecha"].map(_fecha), errors="coerce") <= nuevos["fecha"].iloc[0]]
-            if len(antes):
-                previo = numero(antes["saldo_banco"].iloc[-1])
-    return {"nuevos": nuevos, "repetidos": int(len(m) - len(nuevos)), "inicial": None if hay_extracto else inicial,
+    # Cómo queda todo junto: saldo inicial (si cambia) y huecos entre extractos
+    inicial, huecos_antes, huecos = None, 0.0, []
+    if len(nuevos):
+        antes = movimientos(raw)
+        ini_antes = antes.loc[antes["inicial"] & ~antes["hueco"], "saldo"] if len(antes) else pd.Series(dtype=float)
+        huecos_antes = round(float(antes.loc[antes["hueco"], "importe"].sum()), 2) if len(antes) else 0.0
+        sim, _ = importar(raw, leido, usuario="")
+        despues = movimientos(sim)
+        ini = despues.loc[despues["inicial"] & ~despues["hueco"], "saldo"]
+        if len(ini) and (ini_antes.empty or abs(float(ini.iloc[0]) - float(ini_antes.iloc[0])) > 0.005
+                         or despues["fecha"].iloc[0] != antes["fecha"].iloc[0]):
+            inicial = round(float(ini.iloc[0]), 2)
+        huecos = despues[despues["hueco"]][["fecha", "importe"]].to_dict("records")
+    total_huecos = round(sum(h["importe"] for h in huecos), 2)
+    return {"nuevos": nuevos, "repetidos": int(len(m) - len(nuevos)), "inicial": inicial,
             "desde": m["fecha"].min(), "hasta": m["fecha"].max(), "cortes": cadena(m),
-            "empalme": (None if previo is None or abs(previo + nuevos["importe"].iloc[0] - nuevos["saldo"].iloc[0]) < 0.01
-                        else round(nuevos["saldo"].iloc[0] - nuevos["importe"].iloc[0] - previo, 2)),
+            "anterior": bool(len(nuevos) and hay_extracto and nuevos["fecha"].min() < _primera_fecha(raw)),
+            "huecos": huecos, "huecos_antes": huecos_antes,
+            "empalme": None if not huecos or abs(total_huecos - huecos_antes) < 0.01 else total_huecos,
             "aviso_cuenta": aviso_cuenta, "saldo_final": float(m["saldo"].iloc[-1])}
 
 
+def _primera_fecha(raw: pd.DataFrame | None) -> pd.Timestamp:
+    mv = movimientos(raw)
+    mv = mv[~mv["inicial"]]
+    return mv["fecha"].min() if len(mv) else pd.Timestamp.max
+
+
 def importar(raw: pd.DataFrame | None, leido: dict[str, Any], *, usuario: str, ahora: str = "") -> tuple[pd.DataFrame, int]:
-    """Agrega a la pestaña los movimientos nuevos del extracto (y el saldo inicial la primera vez)."""
+    """Agrega los movimientos nuevos del extracto (más nuevos o más viejos que lo importado) y rearma el orden, el
+    saldo inicial y los huecos entre extractos."""
     from vitae.modulos import caja as cj
 
-    plan = plan_importacion(raw, leido)
+    nuevos_m = _nuevos(raw, leido)
     out = raw.copy() if isinstance(raw, pd.DataFrame) else pd.DataFrame()
+    if nuevos_m.empty:
+        return out, 0
     sello = ahora or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    nuevas: list[tuple[dict[str, Any], dict[str, str]]] = []
-    if plan["inicial"] is not None and len(plan["nuevos"]):
-        f0 = plan["nuevos"]["fecha"].iloc[0]
-        ini = plan["inicial"]
-        nuevas.append(({"fecha": f0, "concepto": "SALDO INICIAL", "entrada": max(ini, 0.0), "salida": max(-ini, 0.0),
-                        "inicial": True, "observaciones": "Saldo del banco antes del primer movimiento importado"},
-                       {"banco_clave": f"INICIAL|{f0:%Y-%m-%d}", "saldo_banco": f"{ini:.2f}", "rubro_banco": ""}))
-    for r in plan["nuevos"].to_dict("records"):
+    anterior = bool(es_extracto(out).any()) and nuevos_m["fecha"].min() < _primera_fecha(out) if len(out) else False
+    # Orden de lo que ya estaba
+    previos = movimientos(out)
+    previos = previos[~previos["inicial"]]
+    por_clave = {c: k for k, c in enumerate(previos["clave"])}  # los índices cambian al sacar las filas armadas
+    if len(out):
+        out = out[~es_armada(out)]
+    out = out.reset_index(drop=True) if len(out) else out
+    # (fecha, grupo, posición): el mismo día, primero lo del extracto más viejo
+    clave_orden: dict[int, tuple] = {}
+    if len(out) and COL_CLAVE in out.columns:
+        x = out[es_extracto(out)]
+        d = cj.preparar(x)
+        for i, c, f in zip(x.index, x[COL_CLAVE].map(_txt), d["_fecha"]):
+            clave_orden[int(i)] = (f, 1 if anterior else 0, por_clave.get(c, 0))
+    for k, r in enumerate(nuevos_m.to_dict("records")):
         imp = float(r["importe"])
-        nuevas.append(({"fecha": r["fecha"], "concepto": r["concepto"], "entrada": max(imp, 0.0),
-                        "salida": max(-imp, 0.0), "inicial": False, "observaciones": ""},
+        out = cj.fila_nueva(out, fecha=r["fecha"], concepto=r["concepto"], entrada=max(imp, 0.0),
+                            salida=max(-imp, 0.0), medio="Banco", observaciones="", inicial=False)
+        i = _completar(out, leido, sello, usuario,
                        {"banco_clave": r["clave"], "banco_ref": r["referencia"], "causal": r["causal"],
-                        "saldo_banco": f"{float(r['saldo']):.2f}", "rubro_banco": r["rubro"], "cuit": r["cuit"]}))
-    for base, extra in nuevas:
+                        "saldo_banco": f"{float(r['saldo']):.2f}", "rubro_banco": r["rubro"], "cuit": r["cuit"]},
+                       credito=imp > 0)
+        clave_orden[i] = (pd.Timestamp(r["fecha"]), 0 if anterior else 1, k)
+    # Orden global
+    orden = sorted(clave_orden, key=lambda i: clave_orden[i])
+    for pos, i in enumerate(orden, start=1):
+        out.at[i, "banco_orden"] = str(pos)
+    # Saldo inicial y huecos sobre la cadena completa
+    col = cj.columnas(out)
+    prev = None
+    armadas: list[tuple[dict[str, Any], dict[str, str]]] = []
+    for pos, i in enumerate(orden, start=1):
+        imp = numero(out.at[i, col["ingreso"]]) - numero(out.at[i, col["egreso"]])
+        saldo = numero(out.at[i, "saldo_banco"])
+        f = clave_orden[i][0]
+        antes = round(saldo - imp, 2)
+        if prev is None:
+            armadas.append(({"fecha": f, "concepto": "SALDO INICIAL", "entrada": max(antes, 0.0),
+                             "salida": max(-antes, 0.0), "inicial": True,
+                             "observaciones": "Saldo del banco antes del primer movimiento importado"},
+                            {"banco_clave": f"{INICIAL}{f:%Y-%m-%d}", "saldo_banco": f"{antes:.2f}", "rubro_banco": "",
+                             "banco_orden": "0"}))
+        elif abs(prev - antes) > 0.01:
+            dif = round(antes - prev, 2)
+            armadas.append(({"fecha": f, "concepto": CONCEPTO_HUECO, "entrada": max(dif, 0.0), "salida": max(-dif, 0.0),
+                             "inicial": False,
+                             "observaciones": "Diferencia con el banco: falta importar el extracto de este período"},
+                            {"banco_clave": f"{HUECO}{f:%Y-%m-%d}|{pos}", "saldo_banco": f"{antes:.2f}",
+                             "rubro_banco": "", "banco_orden": f"{pos - 0.5}"}))
+        prev = saldo
+    for base, extra in armadas:
         out = cj.fila_nueva(out, fecha=base["fecha"], concepto=base["concepto"], entrada=base["entrada"],
                             salida=base["salida"], medio="Banco", observaciones=base["observaciones"],
                             inicial=base["inicial"])
-        for c in EXTRAS:
-            if c not in out.columns:
-                out[c] = ""
-        i = out.index[-1]
-        out.at[i, COL_FUENTE] = EXTRACTO
-        out.at[i, "cuenta_banco"] = leido.get("cuenta", "")
-        out.at[i, "importado_el"], out.at[i, "importado_por"] = sello, usuario
-        for k, v in extra.items():
-            out.at[i, k] = v
-        if "tipo_movimiento" in out.columns:
-            out.at[i, "tipo_movimiento"] = ("Impuesto" if extra.get("rubro_banco") in (R_LEY, R_IIBB, R_IVA)
-                                            else "Crédito" if base["entrada"] else "Débito")
-    return out, len(nuevas)
+        _completar(out, leido, sello, usuario, extra, credito=base["entrada"] > 0)
+    return out, len(nuevos_m) + (1 if (anterior or not len(previos)) else 0)
+
+
+def _completar(out: pd.DataFrame, leido: dict[str, Any], sello: str, usuario: str, extra: dict[str, str], *,
+               credito: bool) -> int:
+    for c in EXTRAS:
+        if c not in out.columns:
+            out[c] = ""
+    i = int(out.index[-1])
+    out.at[i, COL_FUENTE] = EXTRACTO
+    out.at[i, "cuenta_banco"] = leido.get("cuenta", "")
+    out.at[i, "importado_el"], out.at[i, "importado_por"] = sello, usuario
+    for k, v in extra.items():
+        out.at[i, k] = v
+    if "tipo_movimiento" in out.columns:
+        out.at[i, "tipo_movimiento"] = ("Impuesto" if extra.get("rubro_banco") in (R_LEY, R_IIBB, R_IVA)
+                                        else "Crédito" if credito else "Débito")
+    return i
 
 
 def movimientos(raw: pd.DataFrame | None) -> pd.DataFrame:
     """Los movimientos del extracto guardados (en orden), con lo necesario para la pantalla."""
-    cols = ["_i", "fecha", "concepto", "importe", "saldo", "rubro", "referencia", "causal", "cuit", "clave", "inicial"]
+    cols = ["_i", "fecha", "concepto", "importe", "saldo", "rubro", "referencia", "causal", "cuit", "clave", "inicial",
+            "hueco"]
+    vacio = pd.DataFrame(columns=cols).astype({"inicial": bool, "hueco": bool, "importe": float, "saldo": float})
     if not isinstance(raw, pd.DataFrame) or raw.empty:
-        return pd.DataFrame(columns=cols)
+        return vacio
     from vitae.modulos import caja as cj
 
     x = raw[es_extracto(raw)]
     if x.empty:
-        return pd.DataFrame(columns=cols)
+        return vacio
     d = cj.preparar(x)
     m = pd.DataFrame({"_i": x.index, "fecha": d["_fecha"].values, "concepto": d["_concepto"].values,
                       "importe": (d["_entrada"] - d["_salida"]).values,
@@ -395,10 +472,17 @@ def movimientos(raw: pd.DataFrame | None) -> pd.DataFrame:
                       "referencia": x.get("banco_ref", pd.Series("", index=x.index)).map(_txt).values,
                       "causal": x.get("causal", pd.Series("", index=x.index)).map(_txt).values,
                       "cuit": x.get("cuit", pd.Series("", index=x.index)).map(_txt).values,
-                      "clave": x[COL_CLAVE].map(_txt).values, "inicial": d["_inicial"].values})
+                      "clave": x[COL_CLAVE].map(_txt).values, "inicial": d["_inicial"].values.astype(bool)})
+    # Movimientos sin importar: cuentan para el saldo, no son ingreso ni gasto
+    m["hueco"] = m["clave"].str.startswith(HUECO).astype(bool)
+    m["inicial"] = (m["inicial"] | m["hueco"]).astype(bool)
+    m["_orden"] = (x["banco_orden"].map(lambda v: numero(v) if _txt(v) else float("nan")).values
+                   if "banco_orden" in x.columns else float("nan"))
     m["rubro"] = [r or ("" if ini else rubro_de(c, t, i)) for r, ini, c, t, i in
                   zip(m["rubro"], m["inicial"], m["causal"], m["concepto"], m["importe"])]
-    return m.sort_values(["fecha", "_i"], kind="stable").reset_index(drop=True)
+    if m["_orden"].isna().all():  # importado antes de banco_orden: el orden de la pestaña
+        m["_orden"] = 0.0
+    return m.sort_values(["fecha", "_orden", "_i"], kind="stable").drop(columns="_orden").reset_index(drop=True)
 
 
 def saldo_banco(raw: pd.DataFrame | None) -> tuple[float | None, pd.Timestamp | None]:
