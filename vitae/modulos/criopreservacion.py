@@ -939,7 +939,17 @@ def registrar_pago(raw: pd.DataFrame | None, mov: pd.DataFrame | None, caja: pd.
                     importe=f"{imp:.2f}" if imp else "", moneda=moneda,
                     cotizacion=f"{numero(cotizacion):.2f}" if moneda == "USD" and numero(cotizacion) > 0 else "",
                     desde=desde.strftime("%Y-%m-%d"), hasta=hasta.strftime("%Y-%m-%d"), detalle=detalle)
-    if forma == "Efectivo":
+    repetido = pago_repetido(mov, caja, id_, fecha_=fecha_, forma=forma, importe=imp, moneda=moneda)
+    if repetido:
+        out["error"] = repetido
+        return out
+    existente = ingreso_sin_vincular(caja, mov, f["paciente"], fecha_=fecha_, importe=imp, moneda=moneda) \
+        if forma == "Efectivo" else ""
+    if existente:  # ya está en Caja Administración (cargado a mano o de un intento que no terminó): se vincula
+        fila_caja = ca.normalizar(caja).set_index("id").loc[existente]
+        fila_mov["caja_id"], fila_mov["numero_recibo"] = existente, fila_caja["numero_recibo"]
+        out.update({"recibo": fila_caja["numero_recibo"], "vinculado": True})
+    elif forma == "Efectivo":
         unid = unidad(f["tipo"])
         concepto = (f"Mantenimiento criopreservación de {unid} · {desde:%d/%m/%Y} al {hasta:%d/%m/%Y}")
         c2, h2, caja_id, err = ca.alta(caja, caja_hist, usuario=usuario, tipo=ca.INGRESO, fecha_=fecha_, importe=imp,
@@ -954,6 +964,50 @@ def registrar_pago(raw: pd.DataFrame | None, mov: pd.DataFrame | None, caja: pd.
     out["mov"] = _con(mov, [fila_mov])
     out["id"] = fila_mov["id"]
     return out
+
+
+def pago_repetido(mov: pd.DataFrame | None, caja: pd.DataFrame | None, id_: str, *, fecha_: Any, forma: str,
+                  importe: float, moneda: str) -> str:
+    """Error si ese mismo pago (crio, fecha, forma, importe y moneda) ya se registró hace menos de 30 minutos: un
+    doble toque en «Registrar» o un reintento no puede cargar el pago dos veces."""
+    m = normalizar_mov(mov)
+    if m.empty:
+        return ""
+    iso = _iso(fecha_)
+    igual = m[(m["registro_id"] == id_) & (m["tipo"].isin([PAGO, COBERTURA])) & (m["estado"] != ANULADO)
+              & (m["fecha"] == iso) & (m["forma"] == forma) & (m["moneda"].replace("", "ARS") == (moneda or "ARS"))
+              & ((m["importe"].map(numero) - float(importe)).abs() < 0.01)]
+    if igual.empty:
+        return ""
+    ahora = pd.Timestamp(_ahora()[:19])
+    creado = pd.to_datetime(igual["creado_el"].str[:19], errors="coerce")
+    recientes = igual[(ahora - creado) < pd.Timedelta(minutes=30)]
+    if recientes.empty:
+        return ""
+    r = recientes.iloc[-1]
+    from vitae.modulos import caja_administracion as ca
+
+    rec = f" (recibo N° {ca.nro(r['numero_recibo'])})" if _txt(r.get("numero_recibo")) else ""
+    return f"Ese pago ya quedó registrado a las {_txt(r['creado_el'])[11:16]}{rec}: no se carga dos veces."
+
+
+def ingreso_sin_vincular(caja: pd.DataFrame | None, mov: pd.DataFrame | None, paciente: Any, *, fecha_: Any,
+                         importe: float, moneda: str) -> str:
+    """Id de un ingreso de Caja Administración del mismo día, la misma paciente y el mismo importe que todavía no
+    es de ningún pago de crio (cargado a mano en la caja, o de un intento anterior que guardó la caja pero no el
+    pago). Así el pago se vincula a ese ingreso en vez de cargar otro."""
+    from vitae.modulos import caja_administracion as ca
+
+    c = ca.preparar(caja)
+    if c.empty:
+        return ""
+    m = normalizar_mov(mov)
+    usados = set(m.loc[m["estado"] != ANULADO, "caja_id"]) - {""}
+    f = fecha(fecha_)
+    cand = c[(c["tipo"] == ca.INGRESO) & c["_activo"] & ~c["id"].isin(usados) & (c["_fecha"] == f)
+             & (c["moneda"] == (moneda or "ARS")) & ((c["_importe"] - abs(float(importe))).abs() < 0.01)]
+    cand = cand[[parecido(p, paciente) >= 0.85 for p in cand["paciente"]]] if len(cand) else cand
+    return str(cand.iloc[-1]["id"]) if len(cand) else ""
 
 
 def registrar_uso(mov: pd.DataFrame | None, d: pd.DataFrame, id_: str, *, usuario: str, tipo: str, fecha_: Any,
@@ -2577,6 +2631,9 @@ def _cobrar(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
             st.error(res["error"])
             return
         ok = "Pago registrado." + (f" Recibo N° {ca.nro(res['recibo'])} en Caja Administración." if res["recibo"] else "")
+        if res.get("vinculado"):
+            ok = (f"Pago registrado. Ya estaba en Caja Administración (recibo N° {ca.nro(res['recibo'])}): "
+                  "quedó vinculado, no se cargó otro ingreso.")
         if forma in ("Mercado Pago", "Transferencia", "Otro") and importe > 0:
             ok += " Quedó como solicitud en Caja VMR."
         if res["recibo"]:
