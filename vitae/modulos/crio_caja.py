@@ -2,8 +2,9 @@
 
 - Efectivo: no pasa por acá (entra en Caja Administración con su recibo y llega a Caja VMR con la rendición).
 - Mercado Pago, Transferencia u Otro con importe: aparecen en Caja VMR → «Solicitudes de Criopreservación».
-  Destino sugerido: Mercado Pago → Caja VMR · Mercado Pago; Transferencia → Banco Macro VMR; Otro → Caja VMR ·
-  Mercado Pago. Se puede cambiar al aceptar.
+  Destino sugerido: Mercado Pago → Caja VMR · Mercado Pago; Transferencia → «Banco Macro VMR (extracto)», que no
+  escribe nada (Banco Macro VMR se carga sólo con su extracto; Ramiro, dic-2026); Otro → Caja VMR · Mercado Pago.
+  Se puede cambiar al aceptar.
 - Aceptar escribe el ingreso en la caja con ``[CRIO:<id del pago>]`` en observaciones (nunca dos veces) y anota el
   destino en el pago (``caja_destino``). Descartar sólo lo anota (``Descartada``): el pago sigue valiendo en crio.
 - Sólo pagos cargados desde ``SOLICITUDES_DESDE`` (los anteriores ya se habían pasado a mano a las cajas).
@@ -24,11 +25,11 @@ DESCARTADA = "Descartada"
 DESTINOS: dict[str, tuple[str, str, str]] = {
     "Caja VMR · Mercado Pago": ("caja_vmr", cj.MERCADO_PAGO, "Mercado Pago"),
     "Caja VMR · Efectivo": ("caja_vmr", cj.EFECTIVO, "Efectivo"),
-    "Banco Macro VMR": ("banco_macro_vmr", cj.EFECTIVO, "Transferencia"),
+    "Banco Macro VMR (extracto)": ("", "", "Transferencia"),  # no se escribe: figura con el extracto del banco
 }
-SUGERIDO = {"Mercado Pago": "Caja VMR · Mercado Pago", "Transferencia": "Banco Macro VMR",
+SUGERIDO = {"Mercado Pago": "Caja VMR · Mercado Pago", "Transferencia": "Banco Macro VMR (extracto)",
             "Otro": "Caja VMR · Mercado Pago"}
-TABLAS_DESTINO = sorted({v[0] for v in DESTINOS.values()})
+TABLAS_DESTINO = sorted({v[0] for v in DESTINOS.values() if v[0]})
 
 
 def ref(mov_id: str) -> str:
@@ -89,6 +90,8 @@ def aceptar(sol: dict[str, Any], destino: str, raw_caja: pd.DataFrame | None, ra
     if destino not in DESTINOS:
         raise ValueError("Elegí dónde entra.")
     tabla, interna, medio = DESTINOS[destino]
+    if not tabla:  # banco: sólo se anota en el pago
+        return raw_caja, _marcar(raw_mov, sol["mov_id"], destino)
     if sol["mov_id"] in _en_caja({tabla: raw_caja}):
         return raw_caja, _marcar(raw_mov, sol["mov_id"], destino)
     unid = cr.unidad(sol["tipo_crio"]) if sol.get("tipo_crio") else "criopreservación"
@@ -139,11 +142,15 @@ def render(st: Any, *, leer: Any, guardar: Any, usuario: str) -> None:
 
                 tabla = DESTINOS[destino][0]
                 try:
-                    caja_n, mov_n = aceptar(r, destino, leer(tabla), leer(cr.TABLA_MOV), usuario=usuario)
+                    caja_n, mov_n = aceptar(r, destino, leer(tabla) if tabla else None, leer(cr.TABLA_MOV),
+                                            usuario=usuario)
                     with permisos.sistema():
-                        guardar(tabla, caja_n)
+                        if tabla:
+                            guardar(tabla, caja_n)
                         guardar(cr.TABLA_MOV, mov_n)
-                    st.session_state["crio_caja_aviso"] = f"Ingreso de {r['paciente']} ({monto}) cargado en {destino}."
+                    st.session_state["crio_caja_aviso"] = (
+                        f"Ingreso de {r['paciente']} ({monto}) cargado en {destino}." if tabla else
+                        f"Pago de {r['paciente']} ({monto}) anotado: figura en Banco Macro VMR con el extracto.")
                     st.rerun()
                 except Exception as exc:
                     if type(exc).__name__ in {"RerunException", "StopException"}:

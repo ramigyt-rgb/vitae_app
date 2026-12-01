@@ -8,7 +8,8 @@ Como las planillas STOCK GENERAL / ENTREGA DE MEDICAMENTOS / PRECIOS, pero todo 
   entra como «Stock inicial».
 - **Ingresos**: cada factura de proveedor se crea sola en Proveedores VMR (o se vincula si ya está).
   Si el ingreso no tiene valor (lo cargó alguien que no ve costos), queda para completar.
-- **Entregas**: Particular (cobro en efectivo → Caja Administración con recibo, o banco → Banco Macro VMR),
+- **Entregas**: Particular (cobro en efectivo $/US$ o Mercado Pago → Caja Administración con recibo y rubro
+  «Medicación»; banco → sólo anotado, figura con el extracto de Banco Macro VMR),
   OSDE (sólo registro: consumo por paciente y costo), Préstamo (la paciente lo devuelve con el mismo
   medicamento; aviso a los 7 días) y Uso interno. El lote lo propone la app: el que vence primero.
 - **Precios**: costo a 30 / 60 / 90 días, % y precio de venta (sugerido = costo de referencia + %,
@@ -37,8 +38,9 @@ STOCK_INICIAL, INGRESO, ENTREGA, PRESTAMO, DEVOLUCION, AJUSTE, TRASPASO, CONTROL
     "Stock inicial", "Ingreso", "Entrega", "Préstamo", "Devolución", "Ajuste", "Traspaso", "Control")
 PARTICULAR, OSDE, USO_INTERNO, SIN_DATO = "Particular", "OSDE", "Uso interno", "Sin dato"
 MODALIDADES = [PARTICULAR, OSDE, PRESTAMO, USO_INTERNO]
-EFECTIVO, EFECTIVO_USD, BANCO = "Efectivo", "Efectivo en dólares", "Banco"
-FORMAS_COBRO = [EFECTIVO, EFECTIVO_USD, BANCO]
+EFECTIVO, EFECTIVO_USD, MERCADO_PAGO, BANCO = "Efectivo", "Efectivo en dólares", "Mercado Pago", "Banco"
+FORMAS_COBRO = [EFECTIVO, EFECTIVO_USD, MERCADO_PAGO, BANCO]
+REF_BANCO = "Banco Macro (extracto)"  # cobrado por banco: no se escribe en ningún lado, figura con el extracto
 TABLA_CAJA_VMR = "caja_vmr"  # el efectivo de medicación entra en Caja VMR → Efectivo (parte Efectivo Medicación)
 ACTIVO, ANULADO = "Activo", "Anulado"
 DIAS_PRESTAMO = 7
@@ -634,14 +636,15 @@ def registrar_entrega(mov: pd.DataFrame | None, cat: pd.DataFrame, *, fecha_: An
 
 
 def registrar_cobro(mov: pd.DataFrame, entrega_id: str, *, forma: str, caja: pd.DataFrame | None,
-                    caja_hist: pd.DataFrame | None, banco: pd.DataFrame | None, usuario: str,
+                    caja_hist: pd.DataFrame | None, banco: pd.DataFrame | None = None, usuario: str = "",
                     caja_vmr: pd.DataFrame | None = None, dolares: float = 0.0, cotizacion: float = 0.0
                     ) -> tuple[pd.DataFrame, dict[str, pd.DataFrame], str, str]:
-    """Efectivo (pesos o dólares) → ingreso en **Caja VMR → Efectivo, parte Efectivo Medicación** (desde dic-2026; lo
-    pidió Ramiro: ya no pasa por Caja Administración), con el paciente como «Quién» para el recibo de Caja VMR;
-    banco → entrada en Banco Macro VMR. ``caja``/``caja_hist`` (Caja Administración) quedan para anular lo viejo.
-    → (movimientos con la referencia, pestañas a guardar, fila de Caja VMR (str) o «», error)."""
-    from vitae.modulos import caja as cj
+    """Ramiro (dic-2026): todo cobro pasa por **Caja Administración** con recibo y rubro «Medicación»:
+    efectivo $ o US$ (se rinde aparte → Caja VMR · Efectivo Medicación) y Mercado Pago (queda pendiente hasta que
+    Ramiro lo confirma → Caja VMR · Mercado Pago). **Banco**: no se escribe nada (Banco Macro VMR se carga sólo con su
+    extracto); queda anotado en la entrega. → (movimientos con la referencia, pestañas a guardar, id en Caja
+    Administración o «», error). ``banco`` y ``caja_vmr`` quedan por compatibilidad."""
+    from vitae.modulos import caja_administracion as ca
 
     m = normalizar_mov(mov)
     sel = m[(m["entrega_id"] == entrega_id) & (m["estado"] != ANULADO)]
@@ -655,28 +658,26 @@ def registrar_cobro(mov: pd.DataFrame, entrega_id: str, *, forma: str, caja: pd.
                         .apply(lambda s: s.map(numero).sum()).items())
     concepto = f"Medicamentos: {detalle}"[:180]
     ref = f"[MED:{entrega_id}]"
-    if forma in (EFECTIVO, EFECTIVO_USD):
-        usd = forma == EFECTIVO_USD
-        if usd and (not dolares or dolares <= 0):
-            return m, {}, "", "Escribí cuántos dólares entregó."
-        obs = f"Medicamentos Fertilidad {ref} · Remito {f0['remito']} · {concepto}"
-        if usd:
-            obs += f" · {pesos(total)} a US$ 1 = {pesos(cotizacion)}" if cotizacion else ""
-        c = caja_vmr.copy() if isinstance(caja_vmr, pd.DataFrame) else pd.DataFrame()
-        c2 = cj.fila_nueva(c, fecha=f0["fecha"], concepto=f"COBRO MEDICAMENTOS {f0['paciente']}",
-                           entrada=round(float(dolares), 2) if usd else total, moneda="USD" if usd else "ARS",
-                           quien=_txt(f0["paciente"]), medio="Efectivo", observaciones=obs, caja=cj.EFECTIVO,
-                           frasco=cj.EFECTIVO_MEDICACION, categoria="Ingreso")
-        m.loc[m["entrega_id"] == entrega_id, "ref_cobro"] = TABLA_CAJA_VMR
-        return m, {TABLA_CAJA_VMR: c2}, str(len(c2) - 1), ""
-    b = banco.copy() if isinstance(banco, pd.DataFrame) else pd.DataFrame()
-    b2 = cj.fila_nueva(b, fecha=f0["fecha"], concepto=f"COBRO MEDICAMENTOS {f0['paciente']}", entrada=total,
-                       medio="Transferencia", observaciones=f"Medicamentos Fertilidad {ref} · {concepto}",
-                       categoria="Ingreso")
-    if "tipo_movimiento" in b2.columns:
-        b2.iloc[-1, b2.columns.get_loc("tipo_movimiento")] = "Crédito"
-    m.loc[m["entrega_id"] == entrega_id, "ref_cobro"] = TABLA_BANCO
-    return m, {TABLA_BANCO: b2}, "", ""
+    if forma == BANCO:
+        m.loc[m["entrega_id"] == entrega_id, "ref_cobro"] = REF_BANCO
+        return m, {}, "", ""
+    if forma not in (EFECTIVO, EFECTIVO_USD, MERCADO_PAGO):
+        return m, {}, "", "Elegí cómo pagó."
+    usd = forma == EFECTIVO_USD
+    if usd and (not dolares or dolares <= 0):
+        return m, {}, "", "Escribí cuántos dólares entregó."
+    obs = f"{ref} Remito {f0['remito']}"
+    if usd and cotizacion:
+        obs += f" · {pesos(total)} a US$ 1 = {pesos(cotizacion)}"
+    c2, h2, caja_id, err = ca.alta(caja, caja_hist, usuario=usuario, tipo=ca.INGRESO, fecha_=f0["fecha"],
+                                   importe=round(float(dolares), 2) if usd else total, moneda="USD" if usd else "ARS",
+                                   cotizacion=cotizacion if usd else "", paciente=f0["paciente"], concepto=concepto,
+                                   observaciones=obs, rubro=ca.MEDICACION,
+                                   medio=ca.MERCADO_PAGO if forma == MERCADO_PAGO else ca.EFECTIVO)
+    if err:
+        return m, {}, "", err
+    m.loc[m["entrega_id"] == entrega_id, "ref_cobro"] = caja_id
+    return m, {ca.TABLA: c2, ca.TABLA_HISTORIAL: h2}, caja_id, ""
 
 
 def anular_entrega(mov: pd.DataFrame, entrega_id: str, motivo: str, *, usuario: str, caja: pd.DataFrame | None = None,
@@ -695,7 +696,9 @@ def anular_entrega(mov: pd.DataFrame, entrega_id: str, motivo: str, *, usuario: 
         return None, {}, "Ese préstamo ya tiene devoluciones: anulá primero las devoluciones."
     extra: dict[str, pd.DataFrame] = {}
     ref = m.at[sel[0], "ref_cobro"]
-    if ref == TABLA_BANCO:
+    if ref == REF_BANCO:
+        pass  # cobrado por banco: no había nada escrito
+    elif ref == TABLA_BANCO:  # entregas de antes (escribían en Banco Macro VMR)
         b = banco.copy() if isinstance(banco, pd.DataFrame) else pd.DataFrame()
         if len(b):
             marca_ = b.apply(lambda r: any(f"[MED:{entrega_id}]" in _txt(v) for v in r), axis=1)

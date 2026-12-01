@@ -6,6 +6,10 @@
   ingreso en Caja VMR → Efectivo (con la referencia de la rendición). Confirmada, sólo rchar la cambia.
 - Cada movimiento guarda quién lo cargó y cuándo, y la última modificación; todo cambio queda en el
   historial (``caja_administracion_historial``: antes / después). Nada se borra: se anula.
+- **Medicación** (sólo VMR, dic-2026): los ingresos llevan rubro «Medicación» (los de Medicamentos Fertilidad, solos);
+  la rendición lleva dos importes (general → Caja VMR · Efectivo; medicación → Efectivo Medicación).
+- **Mercado Pago** (sólo VMR): con recibo, no es efectivo de la caja; queda pendiente hasta que Ramiro lo confirma
+  y entra en Caja VMR → Mercado Pago (``[id]`` en observaciones).
 - **Histórico** (Excel de ingresos de antes): cuenta para el análisis mes a mes, nunca para el saldo.
   Al importarlo, los recibos se renumeran por fecha.
 """
@@ -40,16 +44,26 @@ MONEDAS = ["ARS", "USD"]
 PENDIENTE, CONFIRMADA = "Pendiente de confirmar", "Confirmada"
 ACTIVO, ANULADO = "Activo", "Anulado"
 CONCEPTO_RENDICION_VMR = _CFG.get("concepto_rendicion", "RENDICIÓN CAJA ADMINISTRACIÓN")
+# Sólo Caja Administración (VMR; Ramiro, dic-2026): el efectivo de medicación va aparte (rubro «Medicación») y la
+# rendición lleva dos importes (general → Caja VMR · Efectivo; medicación → Efectivo Medicación). Los cobros por
+# Mercado Pago llevan recibo, no son efectivo y quedan pendientes hasta que Ramiro confirma → Caja VMR · Mercado Pago.
+CON_MEDICACION = bool(_CFG.get("medicacion", not _CFG))
+MEDICACION, GENERAL = "Medicación", "General"
+EFECTIVO, MERCADO_PAGO = "Efectivo", "Mercado Pago"
+MEDIOS = [EFECTIVO, MERCADO_PAGO] if CON_MEDICACION else [EFECTIVO]
 
 COLUMNAS = ["id", "numero_recibo", "fecha", "tipo", "paciente", "dni", "concepto", "moneda", "importe",
             "cotizacion", "observaciones", "historico", "estado", "motivo_anulacion", "rendicion_estado",
             "rendicion_confirmada_por", "rendicion_confirmada_el", "creado_por", "creado_el", "modificado_por",
-            "modificado_el"]
+            "modificado_el", "rubro", "medio", "importe_medicacion", "mp_estado", "mp_confirmado_por",
+            "mp_confirmado_el"]
 COL_HISTORIAL = ["fecha_hora", "usuario", "id", "numero_recibo", "accion", "campo", "antes", "despues"]
-EDITABLES = ["fecha", "paciente", "dni", "concepto", "moneda", "importe", "cotizacion", "observaciones"]
+EDITABLES = ["fecha", "paciente", "dni", "concepto", "moneda", "importe", "cotizacion", "observaciones", "rubro",
+             "importe_medicacion"]
 NOMBRES = {"fecha": "Fecha", "paciente": "Paciente", "dni": "DNI", "concepto": "Concepto", "moneda": "Moneda",
            "importe": "Importe", "cotizacion": "Cotización", "observaciones": "Observaciones", "tipo": "Tipo",
-           "estado": "Estado", "rendicion_estado": "Rendición", "numero_recibo": "N° recibo"}
+           "estado": "Estado", "rendicion_estado": "Rendición", "numero_recibo": "N° recibo", "rubro": "Rubro",
+           "importe_medicacion": "Medicación"}
 
 
 # ---------------------------------------------------------------------------
@@ -177,8 +191,13 @@ def preparar(raw: pd.DataFrame | None) -> pd.DataFrame:
     x["_cotizacion"] = x["cotizacion"].map(numero).astype(float)
     x["_historico"] = x["historico"].map(_si).astype(bool)
     x["_activo"] = (x["estado"] != ANULADO).astype(bool)
-    x["_ingreso"] = x["_importe"].where((x["tipo"] == INGRESO) & x["_activo"], 0.0)
+    x["_mp"] = (x["medio"] == MERCADO_PAGO).astype(bool)  # cobro por Mercado Pago: no es efectivo de la caja
+    x["_medicacion"] = (x["rubro"] == MEDICACION).astype(bool)
+    x["_ingreso"] = x["_importe"].where((x["tipo"] == INGRESO) & x["_activo"] & ~x["_mp"], 0.0)
     x["_egreso"] = x["_importe"].where(x["tipo"].isin([EGRESO, RENDICION]) & x["_activo"], 0.0)
+    x["_ingreso_med"] = x["_ingreso"].where(x["_medicacion"], 0.0)
+    x["_egreso_med"] = x["importe_medicacion"].map(numero).abs().astype(float).where(
+        (x["tipo"] == RENDICION) & x["_activo"], 0.0).clip(upper=x["_egreso"])
     x["_en_pesos"] = x["_importe"].where(x["moneda"] != "USD", x["_importe"] * x["_cotizacion"])
     x["_orden"] = range(len(x))
     return x
@@ -192,12 +211,20 @@ def caja_real(d: pd.DataFrame) -> pd.DataFrame:
     return d[~d["_historico"] & d["_activo"]]
 
 
-def saldo(d: pd.DataFrame, moneda: str = "ARS", hasta: pd.Timestamp | None = None) -> float:
+def saldo(d: pd.DataFrame, moneda: str = "ARS", hasta: pd.Timestamp | None = None, rubro: str | None = None) -> float:
+    """Efectivo en caja; ``rubro`` = MEDICACION (lo de medicación sin rendir) o GENERAL (el resto)."""
     r = caja_real(d)
     r = r[r["moneda"] == moneda]
     if hasta is not None:
         r = r[r["_fecha"] < hasta]
-    return round(float(r["_ingreso"].sum() - r["_egreso"].sum()), 2)
+    total = float(r["_ingreso"].sum() - r["_egreso"].sum())
+    med = float(r["_ingreso_med"].sum() - r["_egreso_med"].sum())
+    return round(med if rubro == MEDICACION else total - med if rubro == GENERAL else total, 2)
+
+
+def mp_pendientes(d: pd.DataFrame) -> pd.DataFrame:
+    """Cobros por Mercado Pago que Ramiro todavía no confirmó."""
+    return d[(d["tipo"] == INGRESO) & d["_activo"] & d["_mp"] & ~d["_historico"] & (d["mp_estado"] != CONFIRMADA)]
 
 
 def rendiciones_pendientes(d: pd.DataFrame) -> pd.DataFrame:
@@ -262,7 +289,7 @@ def siguiente_recibo(x: pd.DataFrame) -> int:
 
 
 def validar(tipo: str, f: Any, importe: Any, moneda: str, cotizacion: Any, concepto: str, paciente: str,
-            historico: bool = False) -> str:
+            historico: bool = False, medio: str = EFECTIVO) -> str:
     if tipo not in TIPOS:
         return "Elegí si es ingreso, egreso o rendición."
     if pd.isna(fecha(f)):
@@ -277,15 +304,25 @@ def validar(tipo: str, f: Any, importe: Any, moneda: str, cotizacion: Any, conce
         return "Falta el nombre de la paciente (va en el recibo)."
     if tipo == EGRESO and not _txt(concepto):
         return "Falta el concepto del egreso."
+    if medio not in MEDIOS:
+        return "Forma de pago no válida."
+    if medio == MERCADO_PAGO and moneda != "ARS":
+        return "Mercado Pago es en pesos."
     return ""
 
 
 def alta(raw: pd.DataFrame | None, hist: pd.DataFrame | None, *, usuario: str, tipo: str, fecha_: Any,
          importe: Any, moneda: str = "ARS", cotizacion: Any = "", paciente: str = "", dni: str = "",
-         concepto: str = "", observaciones: str = "") -> tuple[pd.DataFrame | None, pd.DataFrame | None, str, str]:
-    """(pestaña, historial, id nuevo, error)."""
+         concepto: str = "", observaciones: str = "", rubro: str = "", medio: str = EFECTIVO,
+         importe_medicacion: Any = 0) -> tuple[pd.DataFrame | None, pd.DataFrame | None, str, str]:
+    """(pestaña, historial, id nuevo, error). Ingreso: ``rubro`` MEDICACION y ``medio`` EFECTIVO / MERCADO_PAGO.
+    Rendición: ``importe`` = lo general e ``importe_medicacion`` = lo de medicación (se guarda el total)."""
     x = normalizar(raw)
-    err = validar(tipo, fecha_, importe, moneda, cotizacion, concepto, paciente)
+    medio = medio or EFECTIVO
+    med = abs(numero(importe_medicacion)) if tipo == RENDICION and CON_MEDICACION else 0.0
+    if tipo == RENDICION:
+        importe = abs(numero(importe)) + med
+    err = validar(tipo, fecha_, importe, moneda, cotizacion, concepto, paciente, medio=medio)
     if err:
         return None, None, "", err
     fila = {c: "" for c in x.columns}
@@ -297,7 +334,11 @@ def alta(raw: pd.DataFrame | None, hist: pd.DataFrame | None, *, usuario: str, t
         "cotizacion": f"{numero(cotizacion):.2f}" if moneda == "USD" and numero(cotizacion) > 0 else "",
         "observaciones": _txt(observaciones), "historico": "", "estado": ACTIVO,
         "rendicion_estado": PENDIENTE if tipo == RENDICION else "",
-        "creado_por": usuario, "creado_el": _ahora(), "modificado_por": "", "modificado_el": ""})
+        "creado_por": usuario, "creado_el": _ahora(), "modificado_por": "", "modificado_el": "",
+        "rubro": MEDICACION if (tipo == INGRESO and rubro == MEDICACION and CON_MEDICACION) else "",
+        "medio": MERCADO_PAGO if (tipo == INGRESO and medio == MERCADO_PAGO) else "",
+        "importe_medicacion": f"{med:.2f}" if med else "",
+        "mp_estado": PENDIENTE if (tipo == INGRESO and medio == MERCADO_PAGO) else ""})
     if tipo == INGRESO:
         fila["numero_recibo"] = str(siguiente_recibo(x))
     out = pd.concat([x, pd.DataFrame([fila], columns=x.columns)], ignore_index=True)
@@ -313,6 +354,8 @@ def puede_editar(fila: pd.Series | dict[str, Any], usuario: str) -> tuple[bool, 
         return False, f"Los registros del histórico sólo los cambia {QUIEN}."
     if fila.get("tipo") == RENDICION and fila.get("rendicion_estado") == CONFIRMADA:
         return False, f"La rendición ya fue confirmada por {QUIEN}: sólo él puede cambiarla."
+    if fila.get("medio") == MERCADO_PAGO and fila.get("mp_estado") == CONFIRMADA:
+        return False, f"El cobro por Mercado Pago ya fue confirmado por {QUIEN}: sólo él puede cambiarlo."
     return True, ""
 
 
@@ -332,8 +375,10 @@ def editar(raw: pd.DataFrame | None, hist: pd.DataFrame | None, id_: str, cambio
             continue
         if c == "fecha":
             v = _iso(v)
-        elif c == "importe":
-            v = f"{abs(numero(v)):.2f}"
+        elif c in ("importe", "importe_medicacion"):
+            v = f"{abs(numero(v)):.2f}" if numero(v) else ""
+        elif c == "rubro":
+            v = _txt(v) if _txt(v) in (MEDICACION, GENERAL) and CON_MEDICACION else ""
         elif c == "cotizacion":
             v = f"{numero(v):.2f}" if numero(v) > 0 else ""
         elif c == "paciente":
@@ -341,7 +386,7 @@ def editar(raw: pd.DataFrame | None, hist: pd.DataFrame | None, id_: str, cambio
         else:
             v = _txt(v)
         antes = x.at[i, c]
-        igual = (numero(antes) == numero(v)) if c in ("importe", "cotizacion") else (antes == v)
+        igual = (numero(antes) == numero(v)) if c in ("importe", "cotizacion", "importe_medicacion") else (antes == v)
         if not igual:
             nuevos[c] = (antes, v)
     if not nuevos:
@@ -349,7 +394,9 @@ def editar(raw: pd.DataFrame | None, hist: pd.DataFrame | None, id_: str, cambio
     fila = x.loc[i].to_dict()
     fila.update({c: v for c, (_, v) in nuevos.items()})
     err = validar(fila["tipo"], fila["fecha"], fila["importe"], fila["moneda"], fila["cotizacion"], fila["concepto"],
-                  fila["paciente"], _si(fila["historico"]))
+                  fila["paciente"], _si(fila["historico"]), medio=fila.get("medio") or EFECTIVO)
+    if not err and numero(fila.get("importe_medicacion")) > numero(fila["importe"]) + 0.004:
+        err = "Lo de medicación no puede ser más que el total."
     if err:
         return None, None, err
     for c, (_, v) in nuevos.items():
@@ -358,6 +405,27 @@ def editar(raw: pd.DataFrame | None, hist: pd.DataFrame | None, id_: str, cambio
     h = _con_historial(hist, [_hist(usuario, x.loc[i], "Modificación", NOMBRES.get(c, c), a, v)
                               for c, (a, v) in nuevos.items()])
     return x, h, ""
+
+
+def marcar_rubros(raw: pd.DataFrame | None, hist: pd.DataFrame | None, cambios: dict[str, str], *,
+                  usuario: str) -> tuple[pd.DataFrame, pd.DataFrame, int]:
+    """Marca recibos como «Medicación» o «General» (desde el análisis de Caja VMR; vale también para el histórico).
+    → (pestaña, historial, cuántos cambiaron)."""
+    x = normalizar(raw)
+    filas, n = [], 0
+    for id_, rubro in cambios.items():
+        m = x.index[x["id"] == id_]
+        if not len(m) or rubro not in (MEDICACION, GENERAL):
+            continue
+        i = m[0]
+        if x.at[i, "rubro"] == rubro:
+            continue
+        antes = x.at[i, "rubro"]
+        x.at[i, "rubro"] = rubro
+        x.at[i, "modificado_por"], x.at[i, "modificado_el"] = usuario, _ahora()
+        filas.append(_hist(usuario, x.loc[i], "Modificación", "Rubro", antes, rubro))
+        n += 1
+    return x, _con_historial(hist, filas), n
 
 
 def anular(raw: pd.DataFrame | None, hist: pd.DataFrame | None, id_: str, motivo: str, *, usuario: str,
@@ -372,6 +440,8 @@ def anular(raw: pd.DataFrame | None, hist: pd.DataFrame | None, id_: str, motivo
         return None, None, por_que
     if not restaurar and not _txt(motivo):
         return None, None, "Escribí el motivo de la anulación."
+    if not restaurar and x.at[i, "mp_estado"] == CONFIRMADA:
+        return None, None, f"Primero deshacé la confirmación de Mercado Pago (ya entró en {DESTINO})."
     x.at[i, "estado"] = ACTIVO if restaurar else ANULADO
     x.at[i, "motivo_anulacion"] = "" if restaurar else _txt(motivo)
     x.at[i, "modificado_por"], x.at[i, "modificado_el"] = usuario, _ahora()
@@ -405,9 +475,18 @@ def confirmar_rendicion(raw: pd.DataFrame | None, hist: pd.DataFrame | None, raw
         return None, None, None, f"Esa rendición ya figura en {DESTINO}."
     f = x.loc[i]
     obs = " · ".join(p for p in (f"Rendición {_ref(id_)}", _txt(f["observaciones"])) if p)
-    nueva_vmr = cj.fila_nueva(vmr, fecha=f["fecha"], concepto=CONCEPTO_RENDICION_VMR, entrada=numero(f["importe"]),
-                              moneda=f["moneda"], quien=(quien or _txt(f["creado_por"])).upper(), medio="Efectivo",
-                              observaciones=obs, caja=cj.EFECTIVO)
+    total = numero(f["importe"])
+    med = min(abs(numero(f["importe_medicacion"])), total) if CON_MEDICACION else 0.0
+    nueva_vmr = vmr
+    if total - med > 0.004:
+        nueva_vmr = cj.fila_nueva(nueva_vmr, fecha=f["fecha"], concepto=CONCEPTO_RENDICION_VMR, entrada=round(total - med, 2),
+                                  moneda=f["moneda"], quien=(quien or _txt(f["creado_por"])).upper(), medio="Efectivo",
+                                  observaciones=obs, caja=cj.EFECTIVO)
+    if med > 0.004:  # lo de medicación entra en la parte «Efectivo Medicación» de Caja VMR → Efectivo
+        nueva_vmr = cj.fila_nueva(nueva_vmr, fecha=f["fecha"], concepto=f"{CONCEPTO_RENDICION_VMR} · MEDICACIÓN",
+                                  entrada=round(med, 2), moneda=f["moneda"],
+                                  quien=(quien or _txt(f["creado_por"])).upper(), medio="Efectivo",
+                                  observaciones=obs, caja=cj.EFECTIVO, frasco=cj.EFECTIVO_MEDICACION)
     x.at[i, "rendicion_estado"] = CONFIRMADA
     x.at[i, "rendicion_confirmada_por"], x.at[i, "rendicion_confirmada_el"] = usuario, _ahora()
     h = _con_historial(hist, [_hist(usuario, x.loc[i], "Rendición confirmada", "Rendición", PENDIENTE,
@@ -431,6 +510,58 @@ def desconfirmar_rendicion(raw: pd.DataFrame | None, hist: pd.DataFrame | None, 
     x.at[i, "rendicion_estado"] = PENDIENTE
     x.at[i, "rendicion_confirmada_por"] = x.at[i, "rendicion_confirmada_el"] = ""
     h = _con_historial(hist, [_hist(usuario, x.loc[i], "Confirmación deshecha", "Rendición", CONFIRMADA,
+                                    f"{PENDIENTE} · se sacó de {DESTINO}")])
+    return x, h, vmr, ""
+
+
+def confirmar_mp(raw: pd.DataFrame | None, hist: pd.DataFrame | None, raw_vmr: pd.DataFrame | None, id_: str,
+                 *, usuario: str) -> tuple[Any, Any, Any, str]:
+    """Ramiro vio el cobro por Mercado Pago: pasa a Confirmado y entra en Caja VMR → Mercado Pago."""
+    if _txt(usuario).lower() not in EDITORES_TOTALES:
+        return None, None, None, f"Sólo {QUIEN} confirma los cobros por Mercado Pago."
+    x = normalizar(raw)
+    m = x.index[(x["id"] == id_) & (x["medio"] == MERCADO_PAGO)]
+    if not len(m):
+        return None, None, None, "No encontré el cobro."
+    i = m[0]
+    if x.at[i, "estado"] == ANULADO:
+        return None, None, None, "El cobro está anulado."
+    if x.at[i, "mp_estado"] == CONFIRMADA:
+        return None, None, None, "Ya estaba confirmado."
+    from vitae.modulos import caja as cj
+
+    vmr = raw_vmr.copy() if isinstance(raw_vmr, pd.DataFrame) else pd.DataFrame()
+    if any(_ref(id_) in _txt(v) for c in vmr.columns for v in vmr[c]):
+        return None, None, None, f"Ese cobro ya figura en {DESTINO}."
+    f = x.loc[i]
+    obs = " · ".join(p for p in (f"{NOMBRE} {_ref(id_)}", f"Recibo N° {nro(f['numero_recibo'])}",
+                                 MEDICACION if f["rubro"] == MEDICACION else "", _txt(f["observaciones"])) if p)
+    nueva = cj.fila_nueva(vmr, fecha=f["fecha"], concepto=(_txt(f["concepto"]) or "COBRO").upper(),
+                          entrada=numero(f["importe"]), moneda=f["moneda"], quien=_txt(f["paciente"]).upper(),
+                          medio=MERCADO_PAGO, observaciones=obs, caja=cj.MERCADO_PAGO, categoria="Ingreso")
+    x.at[i, "mp_estado"] = CONFIRMADA
+    x.at[i, "mp_confirmado_por"], x.at[i, "mp_confirmado_el"] = usuario, _ahora()
+    h = _con_historial(hist, [_hist(usuario, x.loc[i], "Mercado Pago confirmado", "Mercado Pago", PENDIENTE,
+                                    f"{CONFIRMADA} · entró en {DESTINO} → Mercado Pago")])
+    return x, h, nueva, ""
+
+
+def desconfirmar_mp(raw: pd.DataFrame | None, hist: pd.DataFrame | None, raw_vmr: pd.DataFrame | None, id_: str,
+                    *, usuario: str) -> tuple[Any, Any, Any, str]:
+    """Vuelve a pendiente y lo saca de Caja VMR → Mercado Pago (sólo rchar)."""
+    if _txt(usuario).lower() not in EDITORES_TOTALES:
+        return None, None, None, f"Sólo {QUIEN} puede deshacer una confirmación."
+    x = normalizar(raw)
+    m = x.index[x["id"] == id_]
+    if not len(m) or x.at[m[0], "mp_estado"] != CONFIRMADA:
+        return None, None, None, "No está confirmado."
+    i = m[0]
+    vmr = raw_vmr.copy() if isinstance(raw_vmr, pd.DataFrame) else pd.DataFrame()
+    marca = vmr.apply(lambda r: any(_ref(id_) in _txt(v) for v in r), axis=1) if len(vmr) else pd.Series(dtype=bool)
+    vmr = vmr[~marca].reset_index(drop=True) if len(vmr) else vmr
+    x.at[i, "mp_estado"] = PENDIENTE
+    x.at[i, "mp_confirmado_por"] = x.at[i, "mp_confirmado_el"] = ""
+    h = _con_historial(hist, [_hist(usuario, x.loc[i], "Confirmación deshecha", "Mercado Pago", CONFIRMADA,
                                     f"{PENDIENTE} · se sacó de {DESTINO}")])
     return x, h, vmr, ""
 
@@ -712,7 +843,8 @@ def datos_recibo(f: pd.Series | dict[str, Any]) -> dict[str, Any]:
     return {"empresa": EMPRESA, "numero": nro(f.get("numero_recibo")), "fecha": fecha(f.get("fecha")).date()
             if pd.notna(fecha(f.get("fecha"))) else date.today(), "recibimos_de": _txt(f.get("paciente")),
             "documento": _txt(f.get("dni")), "concepto": _txt(f.get("concepto")), "importe": numero(f.get("importe")),
-            "moneda": _txt(f.get("moneda")) or "ARS", "forma_pago": "Efectivo",
+            "moneda": _txt(f.get("moneda")) or "ARS",
+            "forma_pago": MERCADO_PAGO if _txt(f.get("medio")) == MERCADO_PAGO else EFECTIVO,
             "observaciones": _txt(f.get("observaciones"))}
 
 
@@ -741,6 +873,7 @@ _CSS = """<style>
 .ca-tag{display:inline-block;font-size:.66rem;font-weight:700;padding:.05rem .4rem;border-radius:999px;margin-left:.3rem;
  text-decoration:none}
 .ca-pend{background:#FFF3DC;color:#8A5A00}.ca-conf{background:#E4F1D8;color:#2F6B2F}
+.ca-med{background:#EDE7F6;color:#4A2C82}
 .ca-ini,.ca-tot{background:#FBF8FA;font-weight:650}
 .ca-sal{background:#5E1A39;color:#fff;font-weight:700}.ca-sal .ca-n{color:#fff}
 div[class*="st-key-cablk_"]{border:1px solid #E8E3E6;border-radius:12px;overflow:hidden;background:#fff;
@@ -797,11 +930,21 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
         st.success(aviso)
     raw = leer(TABLA)
     d = preparar(raw)
-    secciones = ["Caja", "Cargar", f"Rendir a {QUIEN}"] + (["Análisis", "Historial", "Importar"] if es_ramiro else [])
+    secciones = (["Caja", "Cargar", f"Rendir a {QUIEN}"] + ([MERCADO_PAGO] if CON_MEDICACION else [])
+                 + (["Análisis", "Historial", "Importar"] if es_ramiro else []))
     pend = rendiciones_pendientes(d)
-    kp = [("Efectivo en caja · pesos", dinero(saldo(d, "ARS")), "sin el histórico")]
+
+    def _detalle(m: str) -> str:
+        if not CON_MEDICACION:
+            return "sin el histórico" if m == "ARS" else ""
+        return f"general {dinero(saldo(d, m, rubro=GENERAL), m)} · medicación {dinero(saldo(d, m, rubro=MEDICACION), m)}"
+
+    kp = [("Efectivo en caja · pesos", dinero(saldo(d, "ARS")), _detalle("ARS"))]
     if (caja_real(d)["moneda"] == "USD").any():
-        kp.append(("Efectivo en caja · dólares", dinero(saldo(d, "USD"), "USD"), ""))
+        kp.append(("Efectivo en caja · dólares", dinero(saldo(d, "USD"), "USD"), _detalle("USD")))
+    mp = mp_pendientes(d) if CON_MEDICACION else d.iloc[0:0]
+    if len(mp):
+        kp.append(("Mercado Pago sin confirmar", str(len(mp)), dinero(float(mp["_importe"].sum()))))
     if len(pend):
         kp.append(("Rendiciones sin confirmar", str(len(pend)),
                    " · ".join(dinero(pend.loc[pend["moneda"] == m, "_importe"].sum(), m) for m in MONEDAS
@@ -816,6 +959,8 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
         _render_cargar(st, d, ctx)
     elif seccion == f"Rendir a {QUIEN}":
         _render_rendir(st, d, ctx)
+    elif seccion == MERCADO_PAGO:
+        _render_mp(st, d, ctx)
     elif seccion == "Análisis":
         _render_analisis(st, d, hoy)
     elif seccion == "Historial":
@@ -854,7 +999,7 @@ def _render_caja(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     mes = c1.selectbox("Mes", meses, key=f"{K}_mes", format_func=nombre_mes_es)
     buscar = c2.text_input("Buscar", key=f"{K}_buscar", placeholder="Paciente, concepto o N° de recibo")
     inicio = pd.Period(mes, freq="M").start_time
-    vistos = d[(d["_mes"] == mes) & ~d["_historico"]]
+    vistos = d[(d["_mes"] == mes) & ~d["_historico"] & ~d["_mp"]]  # Mercado Pago no es efectivo: va en su sección
     if buscar.strip():
         b = _norm(buscar)
         vistos = vistos[[b in _norm(f"{p} {c} {nro(n)} {o}") for p, c, n, o in
@@ -883,6 +1028,10 @@ def _render_caja(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
                 if f["tipo"] == RENDICION and activo:
                     tag = (f'<span class="ca-tag ca-conf">confirmada</span>' if f["rendicion_estado"] == CONFIRMADA
                            else f'<span class="ca-tag ca-pend">pendiente</span>')
+                if f["tipo"] == INGRESO and f["_medicacion"]:
+                    tag = '<span class="ca-tag ca-med">medicación</span>'
+                if f["tipo"] == RENDICION and f["_egreso_med"] > 0:
+                    tag += f'<span class="ca-tag ca-med">medicación {din(f["_egreso_med"])}</span>'
                 if not activo:
                     tag = '<span class="ca-tag ca-pend">anulado</span>'
                 quien = f["paciente"] if f["tipo"] == INGRESO else ("RENDICIÓN A RAMIRO" if f["tipo"] == RENDICION
@@ -967,11 +1116,18 @@ def _dialogo_editar(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
             dni = c6.text_input("DNI", value=f["dni"], key=f"{k}_d")
         con = st.text_input("Concepto", value=f["concepto"], key=f"{k}_co")
         obs = st.text_input("Observaciones", value=f["observaciones"], key=f"{k}_o")
+        extra: dict[str, Any] = {}
+        if CON_MEDICACION and f["tipo"] == INGRESO:
+            extra["rubro"] = MEDICACION if st.checkbox(MEDICACION, value=bool(f["_medicacion"]), key=f"{k}_med") else ""
+        if CON_MEDICACION and f["tipo"] == RENDICION:
+            extra["importe_medicacion"] = st.number_input("De eso, medicación", min_value=0.0,
+                                                          value=float(f["_egreso_med"]), step=1000.0, format="%.2f",
+                                                          key=f"{k}_imed")
         g1, g2 = st.columns(2)
         if g1.button("Guardar cambios", type="primary", use_container_width=True, key=f"{k}_g"):
             x, h, err = editar(ctx["leer"](TABLA), ctx["leer"](TABLA_HISTORIAL), f["id"],
                                {"fecha": fe, "moneda": mon, "importe": imp, "cotizacion": cot if mon == "USD" else "",
-                                "paciente": pac, "dni": dni, "concepto": con, "observaciones": obs},
+                                "paciente": pac, "dni": dni, "concepto": con, "observaciones": obs, **extra},
                                usuario=ctx["usuario"])
             if err:
                 st.error(err)
@@ -1012,38 +1168,56 @@ def _render_cargar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
         con = c6.text_input("Concepto", key=f"{K}_n_con", placeholder="Práctica o motivo")
         cot = c7.number_input("Cotización del día (si es en dólares)", min_value=0.0, step=10.0, format="%.2f",
                               key=f"{K}_n_cot")
+        medio, rubro = EFECTIVO, ""
+        if CON_MEDICACION:
+            c8, c9 = st.columns([1.6, 1])
+            medio = c8.radio("Cobro", MEDIOS, horizontal=True, key=f"{K}_n_medio")
+            rubro = MEDICACION if c9.checkbox(MEDICACION, key=f"{K}_n_med") else ""
         obs = st.text_input("Observaciones (opcional)", key=f"{K}_n_obs")
         enviar = st.form_submit_button("Guardar", type="primary", use_container_width=True)
     if enviar:
         x, h, id_, err = alta(ctx["leer"](TABLA), ctx["leer"](TABLA_HISTORIAL), usuario=ctx["usuario"], tipo=tipo,
                               fecha_=fe, importe=imp, moneda=mon, cotizacion=cot, paciente=pac, dni=dni, concepto=con,
-                              observaciones=obs)
+                              observaciones=obs, rubro=rubro, medio=medio)
         if err:
             st.error(err)
             return
         n = x.loc[x["id"] == id_, "numero_recibo"].iloc[0]
         _guardar_todo(st, ctx, [(TABLA, x), (TABLA_HISTORIAL, h)],
-                      f"Guardado. Recibo N° {nro(n)}: lo bajás con el botón de recibo en «Caja».")
+                      f"Guardado. Recibo N° {nro(n)}: lo bajás con el botón de recibo en "
+                      + (f"«{MERCADO_PAGO}». Queda pendiente hasta que {QUIEN} lo confirme." if medio == MERCADO_PAGO
+                         else "«Caja»."))
 
 
 def _render_rendir(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
-    with st.form(f"{K}_rendir", clear_on_submit=True):
-        c1, c2, c3 = st.columns(3)
-        fe = c1.date_input("Fecha", value=ctx["hoy"], format="DD/MM/YYYY", key=f"{K}_r_fecha")
-        mon = c2.selectbox("Moneda", MONEDAS, key=f"{K}_r_moneda", format_func=lambda m: "Pesos" if m == "ARS" else "Dólares")
-        imp = c3.number_input("Importe que se entrega", min_value=0.0, step=1000.0, format="%.2f", key=f"{K}_r_importe")
-        obs = st.text_input("Observaciones (opcional)", key=f"{K}_r_obs")
-        enviar = st.form_submit_button("Registrar rendición", type="primary", use_container_width=True)
-    st.caption(f"En caja: {dinero(saldo(d, 'ARS'))}" + (f" · {dinero(saldo(d, 'USD'), 'USD')}"
-                                                        if (caja_real(d)['moneda'] == 'USD').any() else ""))
+    c1, c2 = st.columns(2)
+    fe = c1.date_input("Fecha", value=ctx["hoy"], format="DD/MM/YYYY", key=f"{K}_r_fecha")
+    mon = c2.selectbox("Moneda", MONEDAS, key=f"{K}_r_moneda", format_func=lambda m: "Pesos" if m == "ARS" else "Dólares")
+    v = st.session_state.get(f"{K}_r_v", 0)
+    med = 0.0
+    if CON_MEDICACION:  # propone lo que hay de cada parte; se puede cambiar
+        c3, c4 = st.columns(2)
+        imp = c3.number_input("General", min_value=0.0, step=1000.0, format="%.2f", key=f"{K}_r_gen_{mon}_{v}",
+                              value=max(saldo(d, mon, rubro=GENERAL), 0.0))
+        med = c4.number_input(MEDICACION, min_value=0.0, step=1000.0, format="%.2f", key=f"{K}_r_med_{mon}_{v}",
+                              value=max(saldo(d, mon, rubro=MEDICACION), 0.0))
+    else:
+        imp = st.number_input("Importe que se entrega", min_value=0.0, step=1000.0, format="%.2f",
+                              key=f"{K}_r_importe_{v}")
+    obs = st.text_input("Observaciones (opcional)", key=f"{K}_r_obs_{v}")
+    enviar = st.button("Registrar rendición", type="primary", use_container_width=True, key=f"{K}_r_ok_{v}")
     if enviar:
-        if numero(imp) > saldo(d, mon) + 0.004:
+        if CON_MEDICACION and (numero(imp) > saldo(d, mon, rubro=GENERAL) + 0.004
+                               or numero(med) > saldo(d, mon, rubro=MEDICACION) + 0.004):
+            st.warning("Es más de lo que hay en caja; se registra igual.")
+        elif numero(imp) > saldo(d, mon) + 0.004:
             st.warning("El importe es mayor que lo que hay en caja; se registra igual.")
         x, h, _, err = alta(ctx["leer"](TABLA), ctx["leer"](TABLA_HISTORIAL), usuario=ctx["usuario"], tipo=RENDICION,
-                            fecha_=fe, importe=imp, moneda=mon, observaciones=obs)
+                            fecha_=fe, importe=imp, moneda=mon, observaciones=obs, importe_medicacion=med)
         if err:
             st.error(err)
             return
+        st.session_state[f"{K}_r_v"] = v + 1
         _guardar_todo(st, ctx, [(TABLA, x), (TABLA_HISTORIAL, h)], "Rendición registrada: queda pendiente hasta que "
                       f"{QUIEN} la confirme.")
     r = d[(d["tipo"] == RENDICION) & d["_activo"]].sort_values("_fecha", ascending=False)
@@ -1053,7 +1227,9 @@ def _render_rendir(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
     for _, f in r.head(40).iterrows():
         c1, c2 = st.columns([3, 1.2], vertical_alignment="center")
         estado = f["rendicion_estado"] or PENDIENTE
-        c1.markdown(f"**{f['_fecha']:%d/%m/%Y}** · {dinero(f['_importe'], f['moneda'])} · "
+        partes = (f" (general {dinero(f['_importe'] - f['_egreso_med'], f['moneda'])} · medicación "
+                  f"{dinero(f['_egreso_med'], f['moneda'])})" if f["_egreso_med"] > 0 else "")
+        c1.markdown(f"**{f['_fecha']:%d/%m/%Y}** · {dinero(f['_importe'], f['moneda'])}{partes} · "
                     f"{'✅ ' if estado == CONFIRMADA else '⏳ '}{estado}"
                     + (f" · {f['observaciones']}" if f["observaciones"] else ""))
         if not ctx["es_ramiro"]:
@@ -1077,6 +1253,50 @@ def _render_rendir(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
             else:
                 _guardar_todo(st, ctx, [(TABLA_CAJA_VMR, vmr), (TABLA, x), (TABLA_HISTORIAL, h)],
                               f"Confirmación deshecha: se sacó de {DESTINO}.")
+
+
+def _render_mp(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
+    """Cobros por Mercado Pago: con recibo; entran en Caja VMR → Mercado Pago cuando Ramiro los confirma."""
+    r = d[(d["tipo"] == INGRESO) & d["_mp"] & ~d["_historico"]].copy()
+    if r.empty:
+        st.info("No hay cobros por Mercado Pago.")
+        return
+    r["_pend"] = (r["mp_estado"] != CONFIRMADA) & r["_activo"]
+    r = r.sort_values(["_pend", "_fecha", "_orden"], ascending=[False, False, False])
+    abrir = None
+    for j, (i, f) in enumerate(r.head(80).iterrows()):
+        estado = ANULADO if not f["_activo"] else (f["mp_estado"] or PENDIENTE)
+        c1, c2, c3 = st.columns([3, 0.4, 1.2], vertical_alignment="center")
+        c1.markdown(f"**{f['_fecha']:%d/%m/%Y}** · N° {nro(f['numero_recibo'])} · {f['paciente']} · "
+                    f"{dinero(f['_importe'], f['moneda'])}" + (f" · {f['concepto']}" if f["concepto"] else "")
+                    + (f" · {MEDICACION.lower()}" if f["_medicacion"] else "")
+                    + f" · {'✅ ' if estado == CONFIRMADA else '⏳ ' if estado == PENDIENTE else ''}{estado}")
+        if f["_activo"] and c2.button("", icon=":material/receipt_long:", key=f"{K}_mp_rec_{j}", type="tertiary",
+                                      help="Recibo de pago (PDF)"):
+            abrir = i
+        if not ctx["es_ramiro"] or not f["_activo"]:
+            continue
+        if estado != CONFIRMADA:
+            if c3.button("Recibido", key=f"{K}_mp_ok_{f['id']}", type="primary", icon=":material/check:",
+                         use_container_width=True):
+                x, h, vmr, err = confirmar_mp(ctx["leer"](TABLA), ctx["leer"](TABLA_HISTORIAL),
+                                              ctx["leer"](TABLA_CAJA_VMR), f["id"], usuario=ctx["usuario"])
+                if err:
+                    st.error(err)
+                else:
+                    _guardar_todo(st, ctx, [(TABLA_CAJA_VMR, vmr), (TABLA, x), (TABLA_HISTORIAL, h)],
+                                  f"Cobro confirmado: entró en {DESTINO} → {MERCADO_PAGO}.")
+        elif c3.button("Deshacer", key=f"{K}_mp_des_{f['id']}", icon=":material/undo:", use_container_width=True,
+                       help=f"Vuelve a pendiente y lo saca de {DESTINO}"):
+            x, h, vmr, err = desconfirmar_mp(ctx["leer"](TABLA), ctx["leer"](TABLA_HISTORIAL),
+                                             ctx["leer"](TABLA_CAJA_VMR), f["id"], usuario=ctx["usuario"])
+            if err:
+                st.error(err)
+            else:
+                _guardar_todo(st, ctx, [(TABLA_CAJA_VMR, vmr), (TABLA, x), (TABLA_HISTORIAL, h)],
+                              f"Confirmación deshecha: se sacó de {DESTINO}.")
+    if abrir is not None:
+        _dialogo_recibo(st, d.loc[abrir], ctx)
 
 
 def _render_analisis(st: Any, d: pd.DataFrame, hoy: date) -> None:

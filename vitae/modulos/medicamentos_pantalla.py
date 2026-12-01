@@ -164,7 +164,7 @@ def _entregar(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame, 
             a1.download_button(f"Remito N° {r0['remito'].zfill(5)} (PDF)", data=md.pdf_remito(sel, logo=ctx.get("logo")),
                                file_name=f"remito_{r0['remito'].zfill(5)}.pdf", mime="application/pdf",
                                icon=":material/picture_as_pdf:", key=f"{K}_rem_ult", on_click="ignore", type="primary")
-            if r0["ref_cobro"] and r0["ref_cobro"] != md.TABLA_BANCO:
+            if r0["ref_cobro"] and r0["ref_cobro"] not in (md.TABLA_BANCO, md.REF_BANCO):
                 _boton_recibo(st, ctx, r0["ref_cobro"], a2, f"{K}_rec_ult", r0["entrega_id"])
     modalidad = st.segmented_control("Modalidad", md.MODALIDADES, default=md.PARTICULAR, key=f"{K}_en_mod") or md.PARTICULAR
     c1, c2, c3 = st.columns([1.6, 1.2, 1])
@@ -211,7 +211,7 @@ def _entregar(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame, 
         f1, f2 = st.columns([1.2, 1])
         forma = f1.radio("Pagó", md.FORMAS_COBRO, horizontal=True, key=f"{K}_en_forma",
                          format_func={md.EFECTIVO: "Efectivo $", md.EFECTIVO_USD: "Efectivo US$",
-                                      md.BANCO: "Banco (Banco Macro VMR)"}.get)
+                                      md.MERCADO_PAGO: "Mercado Pago", md.BANCO: "Banco"}.get)
         f2.metric("Total", md.pesos(total))
         if forma == md.EFECTIVO_USD:
             from vitae.modulos import cotizacion as cz
@@ -314,7 +314,7 @@ def _historial_entregas(st: Any, ctx: dict[str, Any], d: pd.DataFrame, mov: pd.D
         h1.download_button("Remito (PDF)", data=md.pdf_remito(sel, logo=ctx.get("logo")), key=f"{K}_hi_rem",
                            file_name=f"remito_{sel.iloc[0]['remito'].zfill(5)}.pdf", mime="application/pdf",
                            icon=":material/picture_as_pdf:", on_click="ignore")
-        if sel.iloc[0]["ref_cobro"] and sel.iloc[0]["ref_cobro"] != md.TABLA_BANCO:
+        if sel.iloc[0]["ref_cobro"] and sel.iloc[0]["ref_cobro"] not in (md.TABLA_BANCO, md.REF_BANCO):
             _boton_recibo(st, ctx, sel.iloc[0]["ref_cobro"], h2, f"{K}_hi_rec", eid)
         motivo = st.text_input("Motivo para anular", key=f"{K}_hi_mot")
         if st.button("Anular entrega", icon=":material/undo:", key=f"{K}_hi_anular"):

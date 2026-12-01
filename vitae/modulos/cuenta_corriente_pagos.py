@@ -5,8 +5,9 @@ sale solo de la caja o del banco de la MISMA empresa (VMR nunca toca cajas de VM
 
 - Efectivo → Caja VMR (caja interna Efectivo) / Caja VM.
 - Mercado Pago (sólo VMR) → Caja VMR, caja interna Mercado Pago.
-- Banco → Banco Macro VMR / Banco Galicia VM (siempre en pesos: una factura en dólares se paga con la
-  cotización del día y sale el importe en pesos).
+- Banco → Banco Galicia VM (siempre en pesos: una factura en dólares se paga con la cotización del día y sale
+  el importe en pesos). En VMR el pago por banco sólo queda anotado: Banco Macro VMR se carga únicamente con su
+  extracto (Ramiro, dic-2026).
 - Otro, sin descontar → salda la factura sin tocar ninguna caja.
 
 El movimiento de la caja lleva ``[CC:<id del pago>]`` en observaciones: así nunca se carga dos veces y al
@@ -32,7 +33,6 @@ ANULADO = "Anulado"
 DESDE: dict[str, dict[str, tuple[str, str, str, str]]] = {
     "cuenta_corriente_vmr": {
         EFECTIVO: ("caja_vmr", cj.EFECTIVO, "Caja VMR", "Efectivo"),
-        BANCO: ("banco_macro_vmr", cj.EFECTIVO, "Banco Macro VMR", "Transferencia"),
         MERCADO_PAGO: ("caja_vmr", cj.MERCADO_PAGO, "Caja VMR · Mercado Pago", "Mercado Pago"),
     },
     "cuenta_corriente_vm": {
@@ -41,6 +41,9 @@ DESDE: dict[str, dict[str, tuple[str, str, str, str]]] = {
     },
 }
 SOLO_PESOS = {BANCO, MERCADO_PAGO}
+# formas que no escriben en ninguna caja (el banco figura después con su extracto)
+SIN_CAJA: dict[str, list[str]] = {"cuenta_corriente_vmr": [BANCO]}
+BANCOS_DE_ANTES = {"banco_macro_vmr"}  # pagos viejos que sí escribían ahí
 
 COLUMNAS = ["id", "fecha", "factura_id", "proveedor", "comprobante", "tipo", "moneda", "importe", "forma",
             "destino", "caja_interna", "moneda_salida", "importe_salida", "cotizacion", "estado", "usuario",
@@ -52,7 +55,9 @@ def tabla_pagos(tabla: str) -> str:
 
 
 def formas(tabla: str) -> list[str]:
-    return [*DESDE.get(tabla, {}), OTRO]
+    f = [*DESDE.get(tabla, {}), *SIN_CAJA.get(tabla, []), OTRO]
+    orden = [EFECTIVO, BANCO, MERCADO_PAGO, OTRO]
+    return sorted(f, key=lambda x: orden.index(x) if x in orden else len(orden))
 
 
 def destino(tabla: str, forma: str) -> tuple[str, str, str, str] | None:
@@ -60,7 +65,9 @@ def destino(tabla: str, forma: str) -> tuple[str, str, str, str] | None:
 
 
 def tablas_destino(tabla: str) -> list[str]:
-    return sorted({v[0] for v in DESDE.get(tabla, {}).values()})
+    """Cajas a leer para registrar y anular (incluye el banco donde escribían los pagos de antes)."""
+    viejos = BANCOS_DE_ANTES if tabla == "cuenta_corriente_vmr" else set()
+    return sorted({v[0] for v in DESDE.get(tabla, {}).values()} | viejos)
 
 
 def ref(pid: str) -> str:
@@ -202,13 +209,11 @@ def anular(d: pd.DataFrame, pagos_raw: pd.DataFrame | None, cajas: dict[str, pd.
             x.at[j, "_pago"] = pd.NaT
     nuevas: dict[str, pd.DataFrame] = {}
     t_caja = p.at[i, "destino"]
-    if t_caja:
-        raw = cajas.get(t_caja)
-        raw = raw.copy() if isinstance(raw, pd.DataFrame) else pd.DataFrame()
-        if len(raw):
-            marca = raw.apply(lambda r: any(ref(pid) in _txt(v) for v in r), axis=1)
-            raw = raw[~marca].reset_index(drop=True)
-        nuevas[t_caja] = raw
+    raw = cajas.get(t_caja) if t_caja else None
+    if isinstance(raw, pd.DataFrame) and len(raw):  # nunca se escribe una caja que no se pudo leer
+        marca = raw.apply(lambda r: any(ref(pid) in _txt(v) for v in r), axis=1)
+        if marca.any():
+            nuevas[t_caja] = raw[~marca].reset_index(drop=True)
     p.at[i, "estado"] = ANULADO
     p.at[i, "anulado_por"] = usuario
     p.at[i, "anulado_el"] = ahora or pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -220,7 +225,7 @@ def pendientes_en_caja(pagos_raw: pd.DataFrame | None, cajas: dict[str, pd.DataF
     """Pagos activos que deberían estar en una caja y no están (por ejemplo, si alguien borró la fila)."""
     p = normalizar(pagos_raw)
     faltan = []
-    for _, f in p[(p["estado"] == ACTIVO) & (p["destino"] != "")].iterrows():
+    for _, f in p[(p["estado"] == ACTIVO) & (p["destino"] != "") & ~p["destino"].isin(BANCOS_DE_ANTES)].iterrows():
         raw = cajas.get(f["destino"])
         if not isinstance(raw, pd.DataFrame) or not any(ref(f["id"]) in _txt(v) for c in raw.columns for v in raw[c]):
             faltan.append(f["id"])

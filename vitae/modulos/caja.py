@@ -81,6 +81,7 @@ FONDO_RUBRO = {ALQUILERES: "#E4F1D8", GASTOS_COMUNES: "#FBE4D8", GENERAL: "trans
 BORDE_RUBRO = {ALQUILERES: "#9CC47A", GASTOS_COMUNES: "#E9A383", GENERAL: "#D9D2D6"}
 MONEDAS = ["ARS", "USD"]
 SECCIONES = ["Planilla", "Cargar movimiento", "Editar", "Historial", "Importar"]
+SECCION_MEDICACION = "Análisis medicación"
 
 
 def etiquetas(tabla: str) -> dict[str, str]:
@@ -1362,6 +1363,9 @@ def render_caja(
     metas: pd.DataFrame | None = None,
     guardar_metas: Callable[[pd.DataFrame], Any] | None = None,
     usuario: str = "",
+    leer: Callable[[str], Any] | None = None,
+    guardar_tabla: Callable[[str, pd.DataFrame], Any] | None = None,
+    es_admin: bool = False,
 ) -> None:
     raw = raw_original.copy() if isinstance(raw_original, pd.DataFrame) else pd.DataFrame()
     dolar_txt = tabla == "caja_vmr"
@@ -1478,11 +1482,22 @@ def render_caja(
                     'y corregilos en Editar.</div>', unsafe_allow_html=True)
 
     clave_sec = f"{k}seccion"
+    # Caja VMR → Efectivo: análisis del efectivo de medicación (sólo administradores; sólo lee)
+    con_med = tabla == "caja_vmr" and multi and vista == EFECTIVO and es_admin and leer is not None
+    secciones = SECCIONES[:1] + ([SECCION_MEDICACION] if con_med else []) + SECCIONES[1:]
+    for clave_ in (clave_sec, f"{clave_sec}__movil"):  # al cambiar de caja interna, la sección tiene que existir
+        if clave_ in st.session_state and st.session_state[clave_] not in secciones:
+            st.session_state[clave_] = secciones[0]
     if selector:
-        seccion = selector("Sección", SECCIONES, key=clave_sec)
+        seccion = selector("Sección", secciones, key=clave_sec)
     else:
-        seccion = st.segmented_control("Sección", SECCIONES, default=SECCIONES[0], key=clave_sec,
-                                       label_visibility="collapsed") or SECCIONES[0]
+        seccion = st.segmented_control("Sección", secciones, default=secciones[0], key=clave_sec,
+                                       label_visibility="collapsed") or secciones[0]
+    if seccion == SECCION_MEDICACION and con_med:
+        from vitae.modulos import medicacion_analisis as ma
+
+        ma.render(st, leer=leer, guardar_tabla=guardar_tabla, usuario=usuario, k=k)
+        return
 
     # ---- Planilla ----------------------------------------------------------
     if seccion == "Planilla":
