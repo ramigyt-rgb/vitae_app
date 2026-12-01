@@ -486,6 +486,7 @@ _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formular
                         "med_catalogo": "Medicamentos Fertilidad", "med_precios_historial": "Medicamentos Fertilidad",
                         "med_sobrantes_notas": "Medicamentos Fertilidad",
                         "farmacia_lotes": "Farmacia",
+                        "caja_vmr_frascos": "Caja VMR",
                         "cuenta_corriente_vm_pagos": "Proveedores VM",
                         "foja_hojas": "Foja Quirúrgica", "foja_profesionales": "Foja Quirúrgica",
                         "foja_historial": "Foja Quirúrgica",
@@ -21996,6 +21997,16 @@ def render_facturacion_pro(
             except Exception as exc:
                 if type(exc).__name__ in {"RerunException", "StopException"}:
                     raise
+        _metas_caja, _guardar_metas_caja = None, None
+        if str(table).lower() == "caja_vmr":  # frascos del Fondo de emergencia (cargados a mano)
+            from vitae.modulos.caja import tabla_metas as _tabla_metas
+
+            _t_metas = _tabla_metas("caja_vmr")
+            try:
+                _metas_caja = get_df(_t_metas)
+            except Exception:
+                _metas_caja = pd.DataFrame()
+            _guardar_metas_caja = lambda df_nuevo: sync_df_to_sheet(_t_metas, df_nuevo)  # noqa: E731
         render_caja(
             df_base.copy(),
             tabla=str(table).lower(),
@@ -22003,6 +22014,9 @@ def render_facturacion_pro(
             guardar=lambda df_nuevo: sync_df_to_sheet(table, df_nuevo),
             selector=_vitae_lazy_selector,
             mostrar_error=lambda msg, exc: _vitae_render_error(msg, exc, context=f"caja:{table}"),
+            metas=_metas_caja,
+            guardar_metas=_guardar_metas_caja,
+            usuario=str((_auth_current_user() or {}).get("usuario") or ""),
         )
         return
 
