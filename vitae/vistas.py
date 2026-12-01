@@ -22056,6 +22056,9 @@ def render_facturacion_pro(
             metas=_metas_caja,
             guardar_metas=_guardar_metas_caja,
             usuario=str((_auth_current_user() or {}).get("usuario") or ""),
+            leer=get_df,
+            guardar_tabla=lambda t, df_nuevo: sync_df_to_sheet(t, df_nuevo),
+            es_admin=_auth_is_admin(),
         )
         return
 
