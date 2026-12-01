@@ -470,7 +470,10 @@ _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formular
                         "crio_protocolo": "Criopreservación",
                         "cuenta_corriente_vmr_pagos": "Cuenta Corriente VMR",
                         "med_catalogo": "Medicamentos Fertilidad", "med_precios_historial": "Medicamentos Fertilidad",
-                        "cuenta_corriente_vm_pagos": "Cuenta Corriente VM"}
+                        "cuenta_corriente_vm_pagos": "Cuenta Corriente VM",
+                        "foja_hojas": "Foja Quirúrgica", "foja_profesionales": "Foja Quirúrgica",
+                        "foja_historial": "Foja Quirúrgica",
+                        "foja_archivos": "Foja Quirúrgica", "foja_archivos_datos": "Foja Quirúrgica"}
 
 
 def _auth_funciones(modulo: str, user: dict[str, Any] | None = None) -> set[str]:
@@ -2388,7 +2391,7 @@ def _dg_category(module_name: str, cfg: Dict[str, Any]) -> str:
     detail = _dg_norm(cfg.get("descripcion", ""))
     if ("farmacia" in identity or "caja administracion" in identity or "caja quirofano" in identity
             or "inversion" in identity
-            or "crio" in identity or str(cfg.get("tipo", "")) in ("arca", "medicamentos")):
+            or "crio" in identity or str(cfg.get("tipo", "")) in ("arca", "medicamentos", "foja")):
         return "Excluir"  # Caja Administración: lo rendido ya está en Caja VMR
     if "convenio" in identity or "nomenclador" in identity:
         return "Convenios"
@@ -21838,6 +21841,23 @@ def render_facturacion_pro(
             if type(exc).__name__ in {"RerunException", "StopException"}:
                 raise
             _vitae_render_error("No pude abrir Tareas Pendientes.", exc, context="tareas_pendientes")
+        return
+
+    # FOJA QUIRÚRGICA (VM): la carpeta de la cirugía digital. Cada profesional completa su hoja según su rol
+    # (pestaña foja_profesionales); su firma (imagen) va sola en el PDF; se escribe por fila (foja.AlmacenSheets).
+    if str(table).lower() == "foja_quirurgica":
+        from vitae.core.config import LOGO_PATH
+        from vitae.modulos import foja as _fj
+        from vitae.modulos import foja_pantalla as _fjp
+
+        try:
+            _fjp.render(st, alm=_fj.AlmacenSheets(), usuario=str((_auth_current_user() or {}).get("usuario") or ""),
+                        es_admin=_auth_is_admin(), leer_agenda=lambda: get_df("agenda_quirofano"),
+                        logo=LOGO_PATH if LOGO_PATH.exists() else None)
+        except Exception as exc:
+            if type(exc).__name__ in {"RerunException", "StopException"}:
+                raise
+            _vitae_render_error("No pude abrir la Foja Quirúrgica.", exc, context="foja_quirurgica")
         return
 
     # CRIOPRESERVACIÓN (VMR): embriones, óvulos y semen en custodia y su mantenimiento anual. Sólo
