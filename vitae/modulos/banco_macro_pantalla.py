@@ -97,6 +97,10 @@ def _resumen(st: Any, ctx: dict[str, Any], m: pd.DataFrame, p: pd.DataFrame, enl
     mes = st.selectbox("Mes", meses, key=f"{K}_mes", format_func=_mes_txt, label_visibility="collapsed")
     r = bm.resumen(m, mes)
     pend = bm.pendientes(m, p, enlaces)
+    huecos = m[m["hueco"]] if "hueco" in m.columns else m.iloc[0:0]
+    if len(huecos):
+        st.warning("Faltan importar movimientos del banco: "
+                   + ", ".join(f"antes del {r['fecha']:%d/%m/%Y} ({bm.pesos(r['importe'])})" for r in huecos.to_dict("records")))
     _kpis([
         ("Saldo en el banco", bm.pesos(saldo), f"al {al:%d/%m/%Y}", "#8C2853" if saldo >= 0 else "#A33B4C"),
         ("Entradas", bm.pesos(r["entradas"]), "sin cuentas propias", "#2F7D4F"),
@@ -381,7 +385,7 @@ def _importar(st: Any, ctx: dict[str, Any], raw: pd.DataFrame | None) -> None:
         st.warning(f"Los saldos del archivo no encadenan en {len(plan['cortes'])} lugar(es): faltan movimientos.")
     if plan["empalme"] is not None:
         st.warning(f"Entre lo ya importado y este archivo faltan movimientos por {bm.pesos(plan['empalme'])}: "
-                   "bajá el extracto desde la fecha del último importado.")
+                   "quedan como «Movimientos sin importar» hasta que importes ese período.")
     if plan["nuevos"].empty:
         st.info("No hay movimientos nuevos.")
         return
