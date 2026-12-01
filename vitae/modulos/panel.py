@@ -59,8 +59,8 @@ TABLAS = {
     "banco_galicia_vm": "Banco Galicia VM", "facturacion_vmr": "Prácticas VMR", "facturacion_vm": "Prácticas VM",
     "pagos_pendientes_vitae": "Pagos pendientes Vitae", "honorarios_medicos": "Honorarios médicos",
     "deudas_impositivas_vmr": "Deudas Impositivas VMR", "deudas_impositivas_vm": "Deudas Impositivas VM",
-    "planes_pagos_prestamos": "Planes de pagos y préstamos", "cuenta_corriente_vmr": "Cuenta Corriente VMR",
-    "cuenta_corriente_vm": "Cuenta Corriente VM", "deuda_total_manual": "Deuda total (versión anterior)",
+    "planes_pagos_prestamos": "Planes de pagos y préstamos", "cuenta_corriente_vmr": "Proveedores VMR",
+    "cuenta_corriente_vm": "Proveedores VM", "deuda_total_manual": "Deuda total (versión anterior)",
     "deuda_total_cortes": "Deuda total",
     "gastos_comunes": "Gastos comunes", "agenda_quirofano": "Agenda Quirófano", "gine_vitae": "Gine Vitae",
     gf.TABLA: "Gine Vitae · Formularios", "tareas_pendientes": "Tareas Pendientes", "vencimientos": "Vencimientos",
@@ -508,7 +508,7 @@ def alertas(m: dict[str, Any]) -> list[dict[str, str]]:
             f"Resultado {pesos(mg_['resultado_mes_anterior'], 0)}", "Mamografía")
     for e, c in m["cc"].items():
         if c.get("pagar_vencido", 0) > 0.5:
-            add("media", f"Cuenta corriente {e}: pagos vencidos", pesos(c["pagar_vencido"], 0), f"Cuenta Corriente {e}")
+            add("media", f"Proveedores {e}: pagos vencidos", pesos(c["pagar_vencido"], 0), f"Proveedores {e}")
     h = m["honorarios"]
     if h.get("atrasado", 0) > 0.5:
         add("media", "Honorarios con más de 30 días", pesos(h["atrasado"], 0), "Honorarios médicos")

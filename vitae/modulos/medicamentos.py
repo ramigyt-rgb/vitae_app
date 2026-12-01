@@ -6,7 +6,7 @@ Como las planillas STOCK GENERAL / ENTREGA DE MEDICAMENTOS / PRECIOS, pero todo 
   (FIV óvulos propios / Ovodonación / Sobrantes) y lote, con su vencimiento. Los movimientos con
   ``historico`` (ingresos y entregas viejos importados) no cuentan para el stock: el stock de la planilla
   entra como «Stock inicial».
-- **Ingresos**: cada factura de proveedor se crea sola en Cuenta Corriente VMR (o se vincula si ya está).
+- **Ingresos**: cada factura de proveedor se crea sola en Proveedores VMR (o se vincula si ya está).
   Si el ingreso no tiene valor (lo cargó alguien que no ve costos), queda para completar.
 - **Entregas**: Particular (cobro en efectivo → Caja Administración con recibo, o banco → Banco Macro VMR),
   OSDE (sólo registro: consumo por paciente y costo), Préstamo (la paciente lo devuelve con el mismo
@@ -424,7 +424,7 @@ def siguiente_remito(mov: pd.DataFrame | None) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Ingresos (y Cuenta Corriente VMR)
+# Ingresos (y Proveedores VMR)
 # ---------------------------------------------------------------------------
 def _comprobante_cc(factura: str) -> str:
     t = re.sub(r"\s+", " ", _txt(factura)).upper()
@@ -466,13 +466,13 @@ def registrar_ingreso(mov: pd.DataFrame | None, cat: pd.DataFrame, raw_cc: pd.Da
         for f in filas:
             f["ref_cc"] = ref
     elif _txt(factura) and sin_valor:
-        aviso = "Sin el valor de la factura: queda para completar y recién ahí pasa a Cuenta Corriente VMR."
+        aviso = "Sin el valor de la factura: queda para completar y recién ahí pasa a Proveedores VMR."
     return _agregar(mov, filas), nuevo_cc, aviso, ""
 
 
 def vincular_cc(raw_cc: pd.DataFrame | None, proveedor: str, factura: str, fecha_: Any, total: float
                 ) -> tuple[pd.DataFrame | None, str, str]:
-    """Busca la factura en Cuenta Corriente VMR (proveedor + punto de venta y número); si no está, la crea."""
+    """Busca la factura en Proveedores VMR (proveedor + punto de venta y número); si no está, la crea."""
     from vitae.modulos import arca
     from vitae.modulos import cuenta_corriente as cc
 
@@ -482,13 +482,13 @@ def vincular_cc(raw_cc: pd.DataFrame | None, proveedor: str, factura: str, fecha
     for _, f in d.iterrows():
         if (pv, nro) == arca.numero_partes(f["comprobante"]) and nro and marca(f["proveedor"]) == m:
             dif = abs(float(f["monto"]) - total)
-            return None, f["id"], ("Factura vinculada con la que ya estaba en Cuenta Corriente VMR"
+            return None, f["id"], ("Factura vinculada con la que ya estaba en Proveedores VMR"
                                    + (f" (allá figura {pesos(float(f['monto']))})" if dif > 1 else "") + ".")
     comp = _comprobante_cc(factura)
     nueva = cc.fila(_iso(fecha_), proveedor, comp, "ARS", round(total, 2), observacion="Medicamentos Fertilidad")
     out = cc.agregar(d, [nueva])
     ref = out.loc[out["_clave"] == cc.clave(proveedor, comp, "ARS"), "id"].iloc[0]
-    return cc.para_guardar(out), ref, f"Factura {comp} de {proveedor} cargada en Cuenta Corriente VMR ({pesos(total)})."
+    return cc.para_guardar(out), ref, f"Factura {comp} de {proveedor} cargada en Proveedores VMR ({pesos(total)})."
 
 
 def ingresos_sin_valor(d: pd.DataFrame) -> pd.DataFrame:

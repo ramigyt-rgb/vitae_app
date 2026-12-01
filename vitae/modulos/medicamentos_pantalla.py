@@ -309,7 +309,7 @@ def _ingresos(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame, 
     if ve:
         sv = md.ingresos_sin_valor(d)
         if len(sv):
-            st.warning(f"{len(sv)} ingreso(s) sin valor: completalos para que la factura pase a Cuenta Corriente VMR.",
+            st.warning(f"{len(sv)} ingreso(s) sin valor: completalos para que la factura pase a Proveedores VMR.",
                        icon=":material/request_quote:")
             t = pd.DataFrame({"id": sv["id"], "Fecha": sv["_fecha"].dt.strftime("%d/%m/%Y"), "Proveedor": sv["proveedor"],
                               "Factura": sv["factura"], "Medicamento": sv["medicamento"], "Cantidad": sv["_cant"],
