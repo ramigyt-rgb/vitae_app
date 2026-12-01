@@ -66,6 +66,12 @@ GENERAL = "General"
 ALQUILERES = "Alquileres"
 GASTOS_COMUNES = "Caja gastos comunes"
 RUBROS = [GENERAL, ALQUILERES, GASTOS_COMUNES]
+# Alquileres y Caja gastos comunes son de VM: VMR no los cobra (Ramiro, dic-2026)
+TABLAS_SIN_RUBROS = {"caja_vmr", "banco_macro_vmr"}
+
+
+def rubros_de(tabla: str) -> list[str]:
+    return [GENERAL] if str(tabla).lower() in TABLAS_SIN_RUBROS else list(RUBROS)
 EFECTIVO = "Efectivo"
 MERCADO_PAGO = "Mercado Pago"
 MEDICACION = "Medicación"
@@ -991,7 +997,7 @@ def fondo_html(d: pd.DataFrame, metas: pd.DataFrame | None, tabla: str, mes: str
         falta = f'<div class="cj-obj-falta">Falta {pesos(r["falta"])}</div>' if r["falta"] > 0.004 else (
             '<div class="cj-obj-falta ok">Completo</div>' if pct is not None else "")
         nota = f'<small>{html.escape(r["nota"])}</small>' if r["nota"] else ""
-        tarjetas.append(f'<div class="cj-obj"><div class="t">🫙 {html.escape(r["frasco"])}{nota}</div>'
+        tarjetas.append(f'<div class="cj-obj"><div class="t">{html.escape(r["frasco"])}{nota}</div>'
                         f'<div class="v">{pesos(r["acumulado"])}</div>{barra}{falta}</div>')
     return (f'<div class="cj-frascos">{"".join(cab)}</div>'
             + (f'<div class="cj-objs">{"".join(tarjetas)}</div>' if tarjetas else ""))
@@ -1010,7 +1016,7 @@ def frascos_html(d: pd.DataFrame, caja: str, tabla: str, mes: str, saldo_caja: f
         return ""
     apartado = sum(fr.values())
     partes = [f'<div class="cj-fr disp"><span>Disponible</span><b>{pesos(saldo_caja - apartado)}</b></div>']
-    partes += [f'<div class="cj-fr"><span>🫙 Frasco {html.escape(f)}</span><b>{pesos(v)}</b></div>' for f, v in fr.items()]
+    partes += [f'<div class="cj-fr"><span>Frasco {html.escape(f)}</span><b>{pesos(v)}</b></div>' for f, v in fr.items()]
     return f'<div class="cj-frascos">{"".join(partes)}</div>'
 
 
@@ -1039,7 +1045,7 @@ def distribucion_html(d: pd.DataFrame, mes: str, tabla: str, cajas: list[str], t
         if fr:
             apartado = sum(fr.values())
             lineas.append(f'<div class="sep"><span>Disponible</span><b>{pesos(r["saldo"] - apartado)}</b></div>')
-            lineas += [f'<div><span>🫙 {html.escape(f)}</span><b>{pesos(v)}</b></div>' for f, v in fr.items()]
+            lineas += [f'<div><span>{html.escape(f)}</span><b>{pesos(v)}</b></div>' for f, v in fr.items()]
         if c == EMERGENCIA:
             av = avance_frascos(d, metas, tabla, c, hasta)
             if len(av) and av["a_devolver"].sum() > 0:
@@ -1054,7 +1060,7 @@ def distribucion_html(d: pd.DataFrame, mes: str, tabla: str, cajas: list[str], t
             fr_u = {f: v for f, v in frascos(d, c, tabla, hasta, "USD").items() if abs(v) > 0.004}
             if fr_u:
                 lineas.append(f'<div><span>Disponible</span><b>{dinero(u["saldo"] - sum(fr_u.values()), "USD")}</b></div>')
-                lineas += [f'<div><span>🫙 {html.escape(f)}</span><b>{dinero(v, "USD")}</b></div>' for f, v in fr_u.items()]
+                lineas += [f'<div><span>{html.escape(f)}</span><b>{dinero(v, "USD")}</b></div>' for f, v in fr_u.items()]
         tarjetas.append(
             f'<div class="cj-caja" style="border-top-color:{color}"><div class="n"><i style="background:{color}"></i>'
             f'{html.escape(c)}<em>{pct:.0f}%</em></div><div class="v">{pesos(r["saldo"])}</div>{dolares}'
@@ -1326,7 +1332,7 @@ def _editar_frascos_fondo(d: pd.DataFrame, metas: pd.DataFrame | None, tabla: st
     base = pd.DataFrame({"Frasco": av["frasco"].astype(str), "Nota": av["nota"].astype(str),
                          "A devolver": av["a_devolver"].astype(float).where(av["a_devolver"] > 0)},
                         columns=["Frasco", "Nota", "A devolver"])
-    with st.expander("Frascos del fondo", icon=":material/savings:", expanded=base.empty):
+    with st.expander("Frascos (a quién y cuánto devolver)", icon=":material/savings:", expanded=base.empty):
         ed = st.data_editor(base.astype({"Frasco": object, "Nota": object}), key=f"{k}metas_{version}", hide_index=True,
                             num_rows="dynamic", use_container_width=True,
                             column_config={"Frasco": st.column_config.TextColumn("Frasco", required=True),
@@ -1352,6 +1358,109 @@ def _editar_frascos_fondo(d: pd.DataFrame, metas: pd.DataFrame | None, tabla: st
             st.rerun()
 
 
+ACCIONES_FONDO = ["Poner plata en el fondo", "Asignar a un frasco", "Devolver a un inversor", "Sacar del fondo"]
+
+
+def poner_en_fondo(raw: pd.DataFrame, *, fecha: Any, desde: str, importe: float, moneda: str = "ARS",
+                   frasco: str = "", observaciones: str = "", caja: str = EMERGENCIA) -> pd.DataFrame:
+    """Pasa plata de otra caja interna al fondo y, si se elige, la asigna directo a un frasco."""
+    out = transferencia(raw, fecha=fecha, desde=desde, hacia=caja, importe=importe, moneda=moneda,
+                        observaciones=observaciones)
+    if normalizar_frasco(frasco):
+        out = mover_frasco(out, fecha=fecha, caja=caja, frasco=frasco, importe=importe, moneda=moneda,
+                           observaciones=observaciones)
+    return out
+
+
+def devolver_desde_frasco(raw: pd.DataFrame, *, fecha: Any, frasco: str, importe: float, moneda: str = "ARS",
+                          quien: str = "", observaciones: str = "", caja: str = EMERGENCIA) -> pd.DataFrame:
+    """Le devuelve plata a un inversor: sale del fondo y del frasco (salida real de Caja VMR)."""
+    frasco = normalizar_frasco(frasco)
+    if not frasco:
+        raise ValueError("Elegí el frasco.")
+    return fila_nueva(raw, fecha=fecha, concepto=f"DEVOLUCIÓN A {frasco.upper()}", salida=importe, moneda=moneda,
+                      quien=quien or frasco, medio="Efectivo", observaciones=observaciones, caja=caja, frasco=frasco,
+                      categoria="Egreso")
+
+
+def _acciones_fondo(raw: pd.DataFrame, d: pd.DataFrame, metas: pd.DataFrame | None, tabla: str, cajas: list[str],
+                    k: str, version: int, guardar: Callable[..., None]) -> None:
+    """Lo que se hace con el Fondo de emergencia, en un solo lugar y en palabras simples."""
+    with st.container(border=True):
+        accion = st.segmented_control("Qué querés hacer", ACCIONES_FONDO, default=ACCIONES_FONDO[0],
+                                      key=f"{k}fondo_accion") or ACCIONES_FONDO[0]
+        c1, c2, c3 = st.columns([1, 1, 1])
+        moneda = c1.segmented_control("Moneda", MONEDAS, default="ARS", key=f"{k}fondo_mon_{version}") or "ARS"
+        importe = c2.number_input(f"Importe ({'US$' if moneda == 'USD' else '$'})", min_value=0.0, step=1000.0,
+                                  format="%.2f", key=f"{k}fondo_imp_{version}")
+        fecha_ = c3.date_input("Fecha", value=date.today(), format="DD/MM/YYYY", key=f"{k}fondo_fecha_{version}")
+        av = avance_frascos(d, metas, tabla, EMERGENCIA, moneda=moneda)
+        nombres = list(av["frasco"]) if len(av) else []
+        fr = frascos(d, EMERGENCIA, tabla, moneda=moneda)
+        en_fondo = saldo_hoy(de_caja(d, EMERGENCIA), moneda)
+        sin_asignar = round(en_fondo - sum(fr.values()), 2)
+        frasco, desde, quien = "", "", ""
+        aviso = ""
+        if accion == "Poner plata en el fondo":
+            otras = [c for c in cajas if c != EMERGENCIA]
+            a1, a2 = st.columns(2)
+            desde = a1.selectbox("Sale de", otras, key=f"{k}fondo_desde_{version}")
+            frasco = a2.selectbox("Para", ["Sin asignar", *nombres], key=f"{k}fondo_para_{version}")
+            frasco = "" if frasco == "Sin asignar" else frasco
+            disp = saldo_hoy(de_caja(d, desde), moneda) - sum(frascos(d, desde, tabla, moneda=moneda).values())
+            if importe > disp + 0.004:
+                aviso = f"{desde} tiene {dinero(disp, moneda)} disponible: queda en negativo."
+            listo = importe > 0
+        elif accion == "Asignar a un frasco":
+            if not nombres:
+                st.info("Primero cargá los frascos (a quién y cuánto devolver) acá abajo.")
+                return
+            frasco = st.selectbox("Frasco", nombres, key=f"{k}fondo_fr_{version}")
+            if importe > sin_asignar + 0.004:
+                aviso = f"Sin asignar hay {dinero(sin_asignar, moneda)}."
+            listo = importe > 0
+        elif accion == "Devolver a un inversor":
+            con_plata = [n for n in nombres if fr.get(n, 0) > 0.004] or nombres
+            if not con_plata:
+                st.info("Todavía no hay frascos.")
+                return
+            a1, a2 = st.columns(2)
+            frasco = a1.selectbox("Frasco", con_plata, key=f"{k}fondo_dev_{version}")
+            quien = a2.text_input("Quién recibe", value=frasco, key=f"{k}fondo_quien_{version}_{frasco}")
+            if importe > fr.get(frasco, 0.0) + 0.004:
+                aviso = f"En el frasco hay {dinero(fr.get(frasco, 0.0), moneda)}."
+            listo = importe > 0
+        else:  # sacar del fondo (vuelve a otra caja)
+            otras = [c for c in cajas if c != EMERGENCIA]
+            desde = st.selectbox("Vuelve a", otras, key=f"{k}fondo_vuelve_{version}")
+            if importe > sin_asignar + 0.004:
+                aviso = f"Sin asignar hay {dinero(sin_asignar, moneda)} (lo de los frascos no se saca)."
+            listo = importe > 0
+        obs = st.text_input("Detalle (opcional)", key=f"{k}fondo_obs_{version}")
+        if aviso:
+            st.warning(aviso)
+        if st.button(accion, type="primary", disabled=not listo, key=f"{k}fondo_ok_{version}",
+                     icon=":material/savings:", use_container_width=es_movil()):
+            mes_ir = str(pd.Period(fecha_, freq="M"))
+            if accion == "Poner plata en el fondo":
+                nuevo = poner_en_fondo(raw, fecha=fecha_, desde=desde, importe=importe, moneda=moneda, frasco=frasco,
+                                       observaciones=obs)
+                msg = f"{dinero(importe, moneda)} de {desde} al fondo" + (f" · frasco {frasco}" if frasco else "")
+            elif accion == "Asignar a un frasco":
+                nuevo = mover_frasco(raw, fecha=fecha_, caja=EMERGENCIA, frasco=frasco, importe=importe, moneda=moneda,
+                                     observaciones=obs)
+                msg = f"{dinero(importe, moneda)} asignados a {frasco}"
+            elif accion == "Devolver a un inversor":
+                nuevo = devolver_desde_frasco(raw, fecha=fecha_, frasco=frasco, importe=importe, moneda=moneda,
+                                              quien=quien, observaciones=obs)
+                msg = f"Devueltos {dinero(importe, moneda)} a {quien or frasco}"
+            else:
+                nuevo = transferencia(raw, fecha=fecha_, desde=EMERGENCIA, hacia=desde, importe=importe, moneda=moneda,
+                                      observaciones=obs)
+                msg = f"{dinero(importe, moneda)} del fondo a {desde}"
+            guardar(nuevo, msg, mes_ir)
+
+
 def render_caja(
     raw_original: pd.DataFrame | None,
     *,
@@ -1370,6 +1479,10 @@ def render_caja(
     raw = raw_original.copy() if isinstance(raw_original, pd.DataFrame) else pd.DataFrame()
     dolar_txt = tabla == "caja_vmr"
     d = preparar(raw, dolar_por_texto=dolar_txt)
+    rubros_t = rubros_de(tabla)
+    con_rubros = len(rubros_t) > 1
+    if not con_rubros and not d.empty:
+        d["_rubro"] = GENERAL  # en VMR no hay alquileres ni gastos comunes: nada se pinta ni se separa por rubro
     k = f"cj_{tabla}_"
     rev_key = f"{k}rev"
 
@@ -1473,6 +1586,7 @@ def render_caja(
             st.markdown(distribucion_html(d, mes, tabla, cajas, total_v, metas), unsafe_allow_html=True)
         elif multi and vista == EMERGENCIA:
             st.markdown(fondo_html(d, metas, tabla, mes, r["saldo"]), unsafe_allow_html=True)
+            _acciones_fondo(raw, d, metas, tabla, cajas, k, rev(), _guardar)
             if guardar_metas is not None:
                 _editar_frascos_fondo(d, metas, tabla, k, rev(), guardar_metas, usuario, _error)
         elif multi:
@@ -1526,12 +1640,16 @@ def render_caja(
         d = dv  # desde acá, la planilla de la caja interna elegida
         if mes == SIN_FECHA:
             st.info("Estos movimientos no tienen una fecha válida. Corregilos en «Editar».")
-        elif not multi or vista == EFECTIVO:
+        elif con_rubros and (not multi or vista == EFECTIVO):
             st.markdown(rubros_html(d, mes), unsafe_allow_html=True)
-        f1, f2 = st.columns([1.4, 1])
-        with f1:
-            rubro = st.pills("Rubro", ["Todos"] + RUBROS, default="Todos", key=f"{k}rubro") or "Todos"
-        with f2:
+        if con_rubros:
+            f1, f2 = st.columns([1.4, 1])
+            with f1:
+                rubro = st.pills("Rubro", ["Todos"] + rubros_t, default="Todos", key=f"{k}rubro") or "Todos"
+            with f2:
+                buscar = st.text_input("Buscar", key=f"{k}buscar", placeholder=et["buscar"])
+        else:
+            rubro = "Todos"
             buscar = st.text_input("Buscar", key=f"{k}buscar", placeholder=et["buscar"])
         mostrar_planilla(d, mes, "ARS", tabla=tabla, k=k, clave=f"v_{vista}", rubro=None if rubro == "Todos" else rubro,
                          buscar=buscar, titulo=f"{vista} · pesos" if multi else et["pesos"], col_quien=et["quien"])
@@ -1681,10 +1799,14 @@ def render_caja(
         desc = st.text_input("Descripción", key=claves["desc"], disabled=tipo == "Saldo inicial",
                              placeholder="Ej.: ALQUILER DE CONSULTORIO" if tipo != "Saldo inicial" else "SALDO INICIAL")
         if tipo != "Saldo inicial":
-            c1, c2 = st.columns([1.4, 1])
-            with c1:
-                rubro = st.segmented_control("Rubro", RUBROS, default=GENERAL, key=claves["rubro"]) or GENERAL
-            with c2:
+            if con_rubros:
+                c1, c2 = st.columns([1.4, 1])
+                with c1:
+                    rubro = st.segmented_control("Rubro", rubros_t, default=GENERAL, key=claves["rubro"]) or GENERAL
+                with c2:
+                    quien = st.text_input(et["quien"], key=claves["quien"], placeholder=et["quien_ej"])
+            else:
+                rubro = GENERAL
                 quien = st.text_input(et["quien"], key=claves["quien"], placeholder=et["quien_ej"])
             with st.expander("Más datos", icon=":material/more_horiz:"):
                 medio = st.selectbox("Medio", ["Efectivo", "Transferencia", "Tarjeta", "Cheque", "Otro"], key=claves["medio"])
@@ -1711,6 +1833,8 @@ def render_caja(
         original = tabla_editable(dv, mes)
         if not multi:
             original = original.drop(columns=["caja", "frasco"])
+        if not con_rubros:
+            original = original.drop(columns=["rubro"])
         if original.empty:
             st.info("Este mes no tiene movimientos.")
             return
@@ -1729,7 +1853,7 @@ def render_caja(
                 "entrada": st.column_config.NumberColumn("Entrada", min_value=0.0, format="localized"),
                 "salida": st.column_config.NumberColumn("Salida", min_value=0.0, format="localized"),
                 "moneda": st.column_config.SelectboxColumn("Moneda", options=MONEDAS, required=True, width="small"),
-                "rubro": st.column_config.SelectboxColumn("Rubro", options=RUBROS, required=True),
+                "rubro": st.column_config.SelectboxColumn("Rubro", options=rubros_t, required=True),
                 "quien": st.column_config.TextColumn(et["quien"]),
                 "medio": st.column_config.SelectboxColumn("Medio", options=["Efectivo", "Transferencia", "Tarjeta",
                                                                              "Cheque", "Otro", ""]),
