@@ -68,6 +68,7 @@ from vitae.vistas import (
     _auth_ve_pacientes,
     _auth_ve_facturacion_medicos,
     _auth_ve_crio,
+    _auth_is_admin,
 )
 from vitae.modulos.facturacion import render_facturacion_ultra_pro
 
@@ -112,6 +113,11 @@ def _pagina_modulo(module_name: str):
 
 
 def _puede_ver_modulo(module_name: str) -> bool:
+    if module_name == "Presupuestos VM":  # sólo administradores
+        try:
+            return bool(_auth_is_admin())
+        except Exception:
+            return False
     if module_name == "Criopreservación":  # datos de salud: administradores y paoa
         try:
             return _auth_ve_crio()

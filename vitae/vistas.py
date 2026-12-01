@@ -430,7 +430,7 @@ def _auth_role_permissions(role: str) -> list[str]:
 # (un usuario por línea).
 USUARIOS_RESTRINGIDOS_POR_DEFECTO = {
     "jmartin": ["Planes de pagos y préstamos", "Deudas Impositivas VMR", "Deudas Impositivas VM"],
-    "paoa": ["Caja Administración", "Criopreservación", "Medicamentos Fertilidad"],
+    "paoa": ["Caja Administración", "Criopreservación", "Medicamentos Fertilidad", "Presupuestos VMR"],
 }
 
 
@@ -485,6 +485,7 @@ _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formular
                         "cuenta_corriente_vmr_pagos": "Proveedores VMR",
                         "med_catalogo": "Medicamentos Fertilidad", "med_precios_historial": "Medicamentos Fertilidad",
                         "med_sobrantes_notas": "Medicamentos Fertilidad",
+                        "presupuestos_vmr_precios": "Presupuestos VMR", "presupuestos_vm_precios": "Presupuestos VM",
                         "farmacia_lotes": "Farmacia",
                         "cuenta_corriente_vm_pagos": "Proveedores VM",
                         "foja_hojas": "Foja Quirúrgica", "foja_profesionales": "Foja Quirúrgica",
@@ -2408,7 +2409,7 @@ def _dg_category(module_name: str, cfg: Dict[str, Any]) -> str:
     detail = _dg_norm(cfg.get("descripcion", ""))
     if ("farmacia" in identity or "caja administracion" in identity or "caja quirofano" in identity
             or "inversion" in identity
-            or "crio" in identity or str(cfg.get("tipo", "")) in ("arca", "medicamentos", "foja")):
+            or "crio" in identity or str(cfg.get("tipo", "")) in ("arca", "medicamentos", "foja", "presupuestos")):
         return "Excluir"  # Caja Administración: lo rendido ya está en Caja VMR
     if "convenio" in identity or "nomenclador" in identity:
         return "Convenios"
@@ -21917,6 +21918,26 @@ def render_facturacion_pro(
             if type(exc).__name__ in {"RerunException", "StopException"}:
                 raise
             _vitae_render_error("No pude abrir Criopreservación.", exc, context="criopreservacion")
+        return
+
+    # PRESUPUESTOS VMR / VM: a pacientes particulares (IVA discriminado) u obras sociales (IVA incluido).
+    # Presupuestos VM: sólo administradores.
+    if str(table).lower() in ("presupuestos_vmr", "presupuestos_vm"):
+        _emp_pres = "VMR" if str(table).lower() == "presupuestos_vmr" else "VM"
+        if _emp_pres == "VM" and not _auth_is_admin():
+            st.error("Presupuestos VM es sólo para administradores.")
+            return
+        from vitae.core.config import LOGO_PATH
+        from vitae.modulos import presupuestos_pantalla as _presp
+
+        try:
+            _presp.render(st, empresa=_emp_pres, leer=get_df, guardar=lambda t, df_nuevo: sync_df_to_sheet(t, df_nuevo),
+                          usuario=str((_auth_current_user() or {}).get("usuario") or ""), es_admin=_auth_is_admin(),
+                          logo=LOGO_PATH if LOGO_PATH.exists() else None)
+        except Exception as exc:
+            if type(exc).__name__ in {"RerunException", "StopException"}:
+                raise
+            _vitae_render_error(f"No pude abrir Presupuestos {_emp_pres}.", exc, context="presupuestos")
         return
 
     # MEDICAMENTOS FERTILIDAD (VMR): stock por lote, ingresos (→ Proveedores VMR), entregas a pacientes
