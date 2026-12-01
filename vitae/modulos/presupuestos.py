@@ -9,6 +9,12 @@ Reglas (las dio Ramiro; son internas, no van en pantalla):
   numeración (``VMR-2026-0001`` / ``VM-2026-0001``). VMR y VM nunca se mezclan.
 - VM se arma por ítems (honorarios, anestesia, quirófano, internación, insumos, medicamentos…).
 - Estados: Pendiente, Aceptado, Rechazado, Anulado; un Pendiente con la validez cumplida se ve «Vencido».
+- **Moneda** (Ramiro): el precio particular de la lista es de referencia en **dólares** (también puede estar en pesos);
+  el de obra social, en pesos. El presupuesto a particular sale en **US$** (válido 30 días) o en **$** (válido 15
+  días) si el paciente lo pide en pesos; a obra social, siempre en pesos con IVA incluido. La conversión usa el
+  **dólar blue de Salta, venta** (``cotizacion.py``) y **queda fija** con la cotización del momento de emitirlo;
+  dólares → pesos se redondea **a $ 100 para arriba** por renglón. Se guardan los dos totales (US$ y $) y la
+  cotización usada; el PDF a particular muestra los dos, el de obra social sólo pesos.
 - Acceso: Presupuestos VMR administradores y paoa; Presupuestos VM sólo administradores (``vistas`` / ``app``).
 """
 from __future__ import annotations
@@ -30,6 +36,11 @@ PENDIENTE, ACEPTADO, RECHAZADO, ANULADO, VENCIDO = "Pendiente", "Aceptado", "Rec
 ESTADOS = [PENDIENTE, ACEPTADO, RECHAZADO, ANULADO]
 MEDICAMENTO = "Medicamento"
 VIGENCIA_DIAS = 30
+ARS, USD = "ARS", "USD"
+MONEDAS = [USD, ARS]
+SIMBOLO = {ARS: "$", USD: "US$"}
+VIGENCIA = {ARS: 15, USD: 30}
+REDONDEO_PESOS = 100
 
 EMPRESAS: dict[str, dict[str, Any]] = {
     "VMR": {"tabla": "presupuestos_vmr", "precios": "presupuestos_vmr_precios", "prefijo": "VMR",
@@ -44,9 +55,9 @@ TABLAS = {c["tabla"] for c in EMPRESAS.values()} | {c["precios"] for c in EMPRES
 
 COLUMNAS = ["id", "numero", "fecha", "vigencia_dias", "destinatario", "paciente", "dni", "obra_social", "titulo",
             "items", "subtotal", "iva", "total", "estado", "observaciones", "motivo_estado", "creado_por", "creado_el",
-            "modificado_por", "modificado_el"]
+            "modificado_por", "modificado_el", "moneda", "cotizacion", "cotizacion_el", "total_ars", "total_usd"]
 COLS_PRECIOS = ["id", "categoria", "item", "precio_particular", "precio_obra_social", "lleva_iva", "activo",
-                "actualizado_por", "actualizado_el"]
+                "actualizado_por", "actualizado_el", "moneda"]
 COLS_ITEMS = ["Categoría", "Detalle", "Cantidad", "Precio", "IVA"]
 
 
@@ -125,6 +136,42 @@ def pesos(v: float) -> str:
     return f"{'-' if v < 0 else ''}$ {s}"
 
 
+def dinero(v: float, moneda: str = ARS) -> str:
+    """«$ 1.234,56» o «US$ 1.234,56»."""
+    t = pesos(v)
+    return t.replace("$", "US$", 1) if moneda == USD else t
+
+
+def moneda_de(v: Any) -> str:
+    return USD if _txt(v).upper().replace(" ", "") in {"USD", "US$", "U$S", "U$D", "DOLAR", "DOLARES", "DÓLAR",
+                                                         "DÓLARES"} else ARS
+
+
+def a_pesos(usd: float, cotizacion: float) -> float:
+    """Dólares → pesos con la cotización, redondeado a $ 100 para arriba."""
+    import math
+
+    if not cotizacion or not usd:
+        return 0.0
+    return float(math.ceil(round(float(usd) * float(cotizacion) / REDONDEO_PESOS, 6)) * REDONDEO_PESOS)
+
+
+def a_dolares(ars: float, cotizacion: float) -> float:
+    return round(float(ars) / float(cotizacion), 2) if cotizacion and ars else 0.0
+
+
+def convertir(v: float, de: str, a: str, cotizacion: float | None) -> float:
+    if de == a or not v:
+        return float(v or 0.0)
+    if not cotizacion:
+        raise SinCotizacion("Falta la cotización del dólar.")
+    return a_pesos(v, cotizacion) if a == ARS else a_dolares(v, cotizacion)
+
+
+class SinCotizacion(ValueError):
+    """Se necesita pasar de una moneda a otra y no hay cotización."""
+
+
 def _sin_datos(x: pd.DataFrame) -> bool:
     return len(x.columns) == 1 and _norm(x.columns[0]) == "sin datos"
 
@@ -146,6 +193,7 @@ def normalizar(raw: pd.DataFrame | None) -> pd.DataFrame:
     x = x[x["id"] != ""].reset_index(drop=True)
     x.loc[x["estado"] == "", "estado"] = PENDIENTE
     x.loc[x["destinatario"] == "", "destinatario"] = PARTICULAR
+    x["moneda"] = x["moneda"].map(lambda v: USD if _txt(v).upper() == USD else ARS)
     return x
 
 
@@ -163,6 +211,7 @@ def normalizar_precios(raw: pd.DataFrame | None) -> pd.DataFrame:
     x = x[x["item"] != ""].reset_index(drop=True)
     x.loc[x["lleva_iva"] == "", "lleva_iva"] = "SI"
     x.loc[x["activo"] == "", "activo"] = "SI"
+    x["moneda"] = x["moneda"].map(lambda v: USD if _txt(v).upper() == USD else ARS)  # precio particular
     sin = x["id"] == ""
     if sin.any():
         x.loc[sin, "id"] = [f"PP-{uuid.uuid4().hex[:8].upper()}" for _ in range(int(sin.sum()))]
@@ -176,7 +225,15 @@ def preparar(raw: pd.DataFrame | None, hoy: date | None = None) -> pd.DataFrame:
     x["_fecha"] = pd.to_datetime(x["fecha"].map(fecha), errors="coerce")
     dias = x["vigencia_dias"].map(numero).where(lambda s: s > 0, VIGENCIA_DIAS)
     x["_vence"] = x["_fecha"] + pd.to_timedelta(dias, unit="D")
-    x["_total"] = x["total"].map(numero).astype(float)
+    x["_total"] = x["total"].map(numero).astype(float)  # en la moneda del presupuesto
+    x["_moneda"] = x["moneda"]
+    x["_cotizacion"] = x["cotizacion"].map(numero).astype(float)
+    x["_total_ars"] = [numero(a) if _txt(a) else (t if m == ARS else 0.0)
+                       for a, t, m in zip(x["total_ars"], x["_total"], x["moneda"])]
+    x["_total_usd"] = [numero(u) if _txt(u) else (t if m == USD else 0.0)
+                       for u, t, m in zip(x["total_usd"], x["_total"], x["moneda"])]
+    x["_total_ars"] = x["_total_ars"].astype(float)
+    x["_total_usd"] = x["_total_usd"].astype(float)
     x["_estado"] = [VENCIDO if e == PENDIENTE and pd.notna(v) and v < hoy_ts else e
                     for e, v in zip(x["estado"], x["_vence"])]
     return x.sort_values(["_fecha", "numero"], ascending=False, na_position="last").reset_index(drop=True)
@@ -237,41 +294,61 @@ def calcular(items: pd.DataFrame, destinatario: str) -> dict[str, Any]:
     return {"items": it, "subtotal": subtotal, "iva": iva, "total": round(subtotal + iva, 2), "discrimina": True}
 
 
-def precio_de(fila: dict[str, Any] | pd.Series, destinatario: str) -> tuple[float, bool]:
-    """(precio, lleva IVA) de un renglón de la lista. A obra social: su precio (IVA incluido); si no tiene, el
-    particular más el IVA si lo lleva."""
+def precio_de(fila: dict[str, Any] | pd.Series, destinatario: str, moneda: str = ARS,
+              cotizacion: float | None = None) -> tuple[float, bool]:
+    """(precio, lleva IVA) de un renglón de la lista, en la moneda del presupuesto. A obra social (siempre en pesos):
+    su precio (IVA incluido); si no tiene, el particular en pesos más el IVA si lo lleva. Particular: el precio de la
+    lista (US$ o $) pasado a la moneda pedida con la cotización."""
     part, os_, iva = numero(fila.get("precio_particular")), numero(fila.get("precio_obra_social")), _si(fila.get("lleva_iva"))
+    mon = moneda_de(fila.get("moneda"))
     if destinatario == OBRA_SOCIAL:
-        return (os_ if os_ > 0 else round(part * (1 + IVA) if iva else part, 2)), False
-    return part, iva
+        if os_ > 0:
+            return os_, False
+        p = convertir(part, mon, ARS, cotizacion)
+        return (round(p * (1 + IVA), 2) if iva else p), False
+    return convertir(part, mon, moneda, cotizacion), iva
 
 
-def renglones_de_lista(precios: pd.DataFrame | None, ids: list[str], destinatario: str) -> pd.DataFrame:
+def necesita_cotizacion(precios: pd.DataFrame | None, ids: list[str], destinatario: str, moneda: str) -> bool:
+    p = normalizar_precios(precios)
+    p = p[p["id"].isin(ids)]
+    if destinatario == OBRA_SOCIAL:
+        return bool(((p["precio_obra_social"].map(numero) <= 0) & (p["moneda"] == USD)).any())
+    return bool((p["moneda"] != moneda).any())
+
+
+def renglones_de_lista(precios: pd.DataFrame | None, ids: list[str], destinatario: str, moneda: str = ARS,
+                       cotizacion: float | None = None) -> pd.DataFrame:
     p = normalizar_precios(precios).set_index("id")
     filas = []
     for i in ids:
         if i not in p.index:
             continue
         f = p.loc[i]
-        precio, _ = precio_de(f, destinatario)
+        precio, _ = precio_de(f, destinatario, moneda, cotizacion)
         filas.append({"Categoría": f["categoria"] or "Otro", "Detalle": f["item"], "Cantidad": 1.0, "Precio": precio,
                       "IVA": _si(f["lleva_iva"])})  # la marca queda aunque sea obra social (por si se cambia)
     return limpiar_items(pd.DataFrame(filas, columns=COLS_ITEMS))
 
 
-def renglones_medicamentos(catalogo: pd.DataFrame | None, ids: list[str]) -> pd.DataFrame:
-    """Medicamentos de fertilidad con su precio de venta (final: sin IVA aparte)."""
+def renglones_medicamentos(catalogo: pd.DataFrame | None, ids: list[str], moneda: str = ARS,
+                           cotizacion: float | None = None) -> pd.DataFrame:
+    """Medicamentos de fertilidad con su precio de venta en pesos (final: sin IVA aparte); en un presupuesto en
+    dólares, pasado con la cotización."""
     from vitae.modulos import medicamentos as md
 
     c = md.normalizar_catalogo(catalogo).set_index("id")
     filas = [{"Categoría": MEDICAMENTO, "Detalle": c.at[i, "nombre"], "Cantidad": 1.0,
-              "Precio": md.numero(c.at[i, "precio_venta"]), "IVA": False} for i in ids if i in c.index]
+              "Precio": convertir(md.numero(c.at[i, "precio_venta"]), ARS, moneda, cotizacion), "IVA": False}
+             for i in ids if i in c.index]
     return limpiar_items(pd.DataFrame(filas, columns=COLS_ITEMS))
 
 
-def con_destinatario(items: pd.DataFrame, antes: str, ahora: str, precios: pd.DataFrame | None = None) -> pd.DataFrame:
+def con_destinatario(items: pd.DataFrame, antes: str, ahora: str, precios: pd.DataFrame | None = None,
+                     moneda: str = ARS, cotizacion: float | None = None) -> pd.DataFrame:
     """Al pasar de particular a obra social (o al revés): lo que está en la lista de precios toma el precio de la
-    lista para el nuevo destinatario; lo demás que lleva IVA lo suma o lo saca."""
+    lista para el nuevo destinatario; lo demás que lleva IVA lo suma o lo saca. ``moneda`` = la del presupuesto
+    (a obra social siempre pesos)."""
     it = limpiar_items(items)
     if antes == ahora or it.empty:
         return it
@@ -279,10 +356,35 @@ def con_destinatario(items: pd.DataFrame, antes: str, ahora: str, precios: pd.Da
     for i, r in it.iterrows():
         f = lista.get((_norm(r["Categoría"]), _norm(r["Detalle"])))
         if f is not None:
-            it.at[i, "Precio"] = precio_de(f, ahora)[0]
+            it.at[i, "Precio"] = precio_de(f, ahora, moneda, cotizacion)[0]
         elif r["IVA"]:
             it.at[i, "Precio"] = round(r["Precio"] * (1 + IVA) if ahora == OBRA_SOCIAL else r["Precio"] / (1 + IVA), 2)
     return it
+
+
+def con_moneda(items: pd.DataFrame, antes: str, ahora: str, destinatario: str, precios: pd.DataFrame | None,
+               cotizacion: float | None) -> pd.DataFrame:
+    """Al cambiar la moneda del presupuesto: lo de la lista toma su precio de referencia pasado a la nueva moneda;
+    lo demás (agregado a mano, medicamentos) se convierte con la cotización."""
+    it = limpiar_items(items)
+    if antes == ahora or it.empty:
+        return it
+    lista = {(_norm(r["categoria"] or "Otro"), _norm(r["item"])): r for r in normalizar_precios(precios).to_dict("records")}
+    for i, r in it.iterrows():
+        f = lista.get((_norm(r["Categoría"]), _norm(r["Detalle"])))
+        if f is not None:
+            it.at[i, "Precio"] = precio_de(f, destinatario, ahora, cotizacion)[0]
+        else:
+            it.at[i, "Precio"] = convertir(r["Precio"], antes, ahora, cotizacion)
+    return it
+
+
+def equivalente(total: float, moneda: str, cotizacion: float | None) -> tuple[float, float]:
+    """(total en pesos, total en dólares) de un presupuesto: el de su moneda tal cual y el otro con la cotización
+    (0 si no hay cotización)."""
+    if moneda == USD:
+        return (a_pesos(total, cotizacion) if cotizacion else 0.0), round(float(total), 2)
+    return round(float(total), 2), (a_dolares(total, cotizacion) if cotizacion else 0.0)
 
 
 # ---------------------------------------------------------------------------
@@ -298,6 +400,8 @@ def siguiente_numero(raw: pd.DataFrame | None, prefijo: str, anio: int) -> str:
 def validar(datos: dict[str, Any], items: pd.DataFrame) -> str:
     if datos.get("destinatario") not in DESTINATARIOS:
         return "Elegí si es para un particular o una obra social."
+    if datos.get("destinatario") == PARTICULAR and datos.get("moneda") == USD and not numero(datos.get("cotizacion")):
+        return "Falta la cotización del dólar."
     if not _txt(datos.get("paciente")) and not _txt(datos.get("obra_social")):
         return "Poné el paciente o la obra social."
     if datos.get("destinatario") == OBRA_SOCIAL and not _txt(datos.get("obra_social")):
@@ -311,7 +415,13 @@ def validar(datos: dict[str, Any], items: pd.DataFrame) -> str:
 
 def _fila(datos: dict[str, Any], items: pd.DataFrame) -> dict[str, str]:
     cuenta = calcular(items, datos["destinatario"])
-    return {"fecha": _iso(datos.get("fecha")), "vigencia_dias": str(int(numero(datos.get("vigencia_dias")) or VIGENCIA_DIAS)),
+    moneda = ARS if datos["destinatario"] == OBRA_SOCIAL else (USD if datos.get("moneda") == USD else ARS)
+    cot = numero(datos.get("cotizacion"))
+    ars, usd = equivalente(cuenta["total"], moneda, cot)
+    return {"moneda": moneda, "cotizacion": f"{cot:.2f}" if cot else "", "cotizacion_el": _txt(datos.get("cotizacion_el")),
+            "total_ars": f"{ars:.2f}" if ars or moneda == ARS else "", "total_usd": f"{usd:.2f}" if usd or moneda == USD else "",
+            "fecha": _iso(datos.get("fecha")),
+            "vigencia_dias": str(int(numero(datos.get("vigencia_dias")) or VIGENCIA.get(moneda, VIGENCIA_DIAS))),
             "destinatario": datos["destinatario"], "paciente": _txt(datos.get("paciente")).upper(),
             "dni": _txt(datos.get("dni")), "obra_social": _txt(datos.get("obra_social")).upper(),
             "titulo": _txt(datos.get("titulo")), "items": items_json(items), "subtotal": f"{cuenta['subtotal']:.2f}",
@@ -378,19 +488,26 @@ def duplicar(raw: pd.DataFrame | None, id_: str) -> tuple[dict[str, Any], pd.Dat
     r = f.iloc[0]
     return ({"destinatario": r["destinatario"], "paciente": r["paciente"], "dni": r["dni"],
              "obra_social": r["obra_social"], "titulo": r["titulo"], "observaciones": r["observaciones"],
-             "vigencia_dias": int(numero(r["vigencia_dias"]) or VIGENCIA_DIAS)}, items_de(r["items"]))
+             "vigencia_dias": int(numero(r["vigencia_dias"]) or VIGENCIA.get(r["moneda"], VIGENCIA_DIAS)),
+             "moneda": r["moneda"], "cotizacion": numero(r["cotizacion"]), "cotizacion_el": r["cotizacion_el"]},
+            items_de(r["items"]))
 
 
 def resumen(d: pd.DataFrame, hoy: date | None = None) -> dict[str, Any]:
-    """Pendientes (vigentes), aceptados del mes y la tasa de aceptación de los que ya tienen respuesta."""
+    """Pendientes (vigentes), aceptados del mes y la tasa de aceptación de los que ya tienen respuesta. Los totales,
+    por moneda (nunca se suman dólares con pesos)."""
     hoy_ts = pd.Timestamp(hoy or date.today())
     mes = hoy_ts.to_period("M")
     pend = d[d["_estado"] == PENDIENTE]
     acep = d[d["_estado"] == ACEPTADO]
     acep_mes = acep[acep["_fecha"].dt.to_period("M") == mes] if len(acep) else acep
     respondidos = d[d["_estado"].isin([ACEPTADO, RECHAZADO, VENCIDO])]
-    return {"pendientes": len(pend), "pendientes_total": float(pend["_total"].sum()),
-            "aceptados_mes": len(acep_mes), "aceptados_mes_total": float(acep_mes["_total"].sum()),
+
+    def por_moneda(x: pd.DataFrame) -> dict[str, float]:
+        return {m: float(x.loc[x["_moneda"] == m, "_total"].sum()) if len(x) else 0.0 for m in (ARS, USD)}
+
+    return {"pendientes": len(pend), "pendientes_total": por_moneda(pend),
+            "aceptados_mes": len(acep_mes), "aceptados_mes_total": por_moneda(acep_mes),
             "tasa": (len(acep) / len(respondidos) * 100) if len(respondidos) else None,
             "vencidos": int((d["_estado"] == VENCIDO).sum())}
 
@@ -401,6 +518,7 @@ def resumen(d: pd.DataFrame, hoy: date | None = None) -> dict[str, Any]:
 def tabla_precios(precios: pd.DataFrame | None) -> pd.DataFrame:
     p = normalizar_precios(precios)
     return pd.DataFrame({"_id": p["id"].astype(str), "Categoría": p["categoria"].astype(str), "Ítem": p["item"].astype(str),
+                         "Moneda": p["moneda"].map(SIMBOLO).astype(str),
                          "Particular (sin IVA)": p["precio_particular"].map(numero).astype(float),
                          "Obra social (IVA incluido)": p["precio_obra_social"].map(numero).astype(float),
                          "Lleva IVA": p["lleva_iva"].map(_si).astype(bool),
@@ -428,10 +546,11 @@ def aplicar_precios(precios: pd.DataFrame | None, editado: pd.DataFrame, *, usua
                 "precio_particular": f"{part:.2f}" if part else "", "precio_obra_social": f"{os_:.2f}" if os_ else "",
                 "lleva_iva": "SI" if _si(r.get("Lleva IVA")) else "NO",
                 "activo": "SI" if (r.get("Activo") is None or _si(r.get("Activo"))) else "NO",
-                "actualizado_por": usuario, "actualizado_el": sello}
+                "actualizado_por": usuario, "actualizado_el": sello,
+                "moneda": moneda_de(r.get("Moneda"))}
         p = previos.get(id_)
         if p is not None and all(p[c] == fila[c] for c in ("categoria", "item", "precio_particular",
-                                                           "precio_obra_social", "lleva_iva", "activo")):
+                                                           "precio_obra_social", "lleva_iva", "activo", "moneda")):
             fila["actualizado_por"], fila["actualizado_el"] = p["actualizado_por"], p["actualizado_el"]
         filas.append(fila)
     return pd.DataFrame(filas, columns=COLS_PRECIOS), ""
@@ -504,14 +623,17 @@ def pdf(fila: dict[str, Any] | pd.Series, empresa: str, logo: Any = None) -> byt
     datos.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
                                ("TOPPADDING", (0, 0), (-1, -1), 1.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.5)]))
     c += [Spacer(1, 10), datos, Spacer(1, 10)]
-    cuenta = calcular(items_de(r.get("items")), _txt(r.get("destinatario")) or PARTICULAR)
+    dest = _txt(r.get("destinatario")) or PARTICULAR
+    mon = USD if _txt(r.get("moneda")).upper() == USD and dest == PARTICULAR else ARS
+    cot = numero(r.get("cotizacion"))
+    cuenta = calcular(items_de(r.get("items")), dest)
     it = cuenta["items"]
     filas = [["Detalle", "Cant.", "Precio unitario", "Importe"]]
     for x in it.to_dict("records"):
         det = _e(x["Detalle"])
         if x["Categoría"] and _norm(x["Categoría"]) not in _norm(x["Detalle"]):
             det = f"{det} <font color='{gris}' size='8'>· {_e(x['Categoría'])}</font>"
-        filas.append([Paragraph(det, E["n"]), _cant(x["Cantidad"]), pesos(x["Precio"]), pesos(x["Importe"])])
+        filas.append([Paragraph(det, E["n"]), _cant(x["Cantidad"]), dinero(x["Precio"], mon), dinero(x["Importe"], mon)])
     estilo = [("FONTNAME", (0, 0), (-1, -1), "Helvetica"), ("FONTSIZE", (0, 0), (-1, -1), 9.2),
               ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"), ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#F4F1F3")),
               ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#5E1A39")), ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
@@ -522,8 +644,8 @@ def pdf(fila: dict[str, Any] | pd.Series, empresa: str, logo: Any = None) -> byt
     c.append(tabla)
     tot = []
     if cuenta["discrimina"]:
-        tot += [["Subtotal", pesos(cuenta["subtotal"])], [f"IVA {IVA * 100:g} %", pesos(cuenta["iva"])]]
-    tot.append(["Total", pesos(cuenta["total"])])
+        tot += [["Subtotal", dinero(cuenta["subtotal"], mon)], [f"IVA {IVA * 100:g} %", dinero(cuenta["iva"], mon)]]
+    tot.append(["Total", dinero(cuenta["total"], mon)])
     tt = Table(tot, colWidths=[ancho * 0.25, ancho * 0.2], hAlign="RIGHT")
     tt.setStyle(TableStyle([("FONTNAME", (0, 0), (-1, -1), "Helvetica"), ("FONTSIZE", (0, 0), (-1, -1), 10),
                             ("ALIGN", (0, 0), (-1, -1), "RIGHT"), ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
@@ -531,6 +653,14 @@ def pdf(fila: dict[str, Any] | pd.Series, empresa: str, logo: Any = None) -> byt
                             ("LINEABOVE", (0, -1), (-1, -1), 0.8, colors.HexColor(bordo)),
                             ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
     c += [Spacer(1, 6), KeepTogether([tt])]
+    if dest == PARTICULAR and cot:
+        ars, usd = equivalente(cuenta["total"], mon, cot)
+        otro = f"{pesos(ars)}" if mon == USD else f"{dinero(usd, USD)}"
+        cuando = _txt(r.get("cotizacion_el"))
+        c += [Spacer(1, 4), Paragraph(
+            f"Equivalente: <b>{_e(otro)}</b> · Cotización dólar blue Salta (venta)"
+            f"{(' del ' + _e(cuando)) if cuando else ''}: US$ 1 = {_e(pesos(cot))}",
+            ParagraphStyle("eq", parent=E["s"], alignment=2))]
     if _txt(r.get("observaciones")):
         c += [Spacer(1, 12), Paragraph("<b>Observaciones</b>", E["n"]),
               Paragraph(_e(r.get("observaciones")).replace("\n", "<br/>"), E["obs"])]
