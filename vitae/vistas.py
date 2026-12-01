@@ -473,7 +473,8 @@ _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formular
                         "cuenta_corriente_vm_pagos": "Cuenta Corriente VM",
                         "foja_hojas": "Foja Quirúrgica", "foja_profesionales": "Foja Quirúrgica",
                         "foja_historial": "Foja Quirúrgica",
-                        "foja_archivos": "Foja Quirúrgica", "foja_archivos_datos": "Foja Quirúrgica"}
+                        "foja_archivos": "Foja Quirúrgica", "foja_archivos_datos": "Foja Quirúrgica",
+                        "foja_plantillas": "Foja Quirúrgica"}
 
 
 def _auth_funciones(modulo: str, user: dict[str, Any] | None = None) -> set[str]:

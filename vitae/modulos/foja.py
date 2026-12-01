@@ -34,7 +34,8 @@ T_PROF = "foja_profesionales"
 T_HIST = "foja_historial"
 T_ARCH = "foja_archivos"
 T_ARCH_DATOS = "foja_archivos_datos"
-TABLAS = [TABLA, T_HOJAS, T_PROF, T_HIST, T_ARCH, T_ARCH_DATOS]
+T_PLANT = "foja_plantillas"
+TABLAS = [TABLA, T_HOJAS, T_PROF, T_HIST, T_ARCH, T_ARCH_DATOS, T_PLANT]
 MODULO = "Foja Quirúrgica"
 
 COLUMNAS: dict[str, list[str]] = {
@@ -48,13 +49,14 @@ COLUMNAS: dict[str, list[str]] = {
     T_HIST: ["fecha", "usuario", "foja_id", "hoja", "accion", "detalle"],
     T_ARCH: ["id", "foja_id", "ref", "tipo", "nombre", "mime", "tamano", "huella", "desde", "hasta", "comprimido",
              "subido_por", "subido_el"],
+    T_PLANT: ["id", "parte", "procedimiento", "clave", "profesional", "datos", "actualizado_por", "actualizado_el"],
 }
 
 BORRADOR, CONFIRMADA, NO_CORRESPONDE, SIN_EMPEZAR = "Borrador", "Confirmada", "No corresponde", "Sin empezar"
 EN_CURSO, COMPLETA, FACTURADA, ANULADA = "En curso", "Completa", "Facturada", "Anulada"
 ESTADOS_FOJA = [EN_CURSO, COMPLETA, FACTURADA, ANULADA]
 MAX_JSON = 45_000  # una celda de Google Sheets acepta 50.000 caracteres
-_CLAVE_ROL = {fh.CIRUJANO: "cirujano", fh.ANESTESISTA: "anestesista"}
+_CLAVE_ROL = {fh.CIRUJANO: "cirujano", fh.ANESTESISTA: "anestesista", fh.CIRCULANTE: "circulante"}
 
 
 class ErrorFoja(Exception):
@@ -563,6 +565,8 @@ def anular_foja(alm: Any, ctx: Contexto, foja_id: str, motivo: str) -> None:
     f = foja(alm, foja_id)
     if not f:
         raise ErrorFoja("No encontré la foja.")
+    if estado_hoja(hojas_de(alm, foja_id).get("consumo")) == CONFIRMADA:
+        _farmacia(alm, ctx, f, None)  # lo descontado vuelve al Stock Quirófano
     f["anulada_motivo"] = _txt(motivo)
     _guardar_foja(alm, f)
     historial(alm, ctx.usuario, foja_id, "", "Anuló la foja", motivo)
@@ -599,15 +603,20 @@ def resolver(origen: str, f: dict[str, Any], pac: dict[str, Any], profs: pd.Data
 
 
 def datos_iniciales(alm: Any, f: dict[str, Any], hoja_k: str) -> dict[str, Any]:
+    """Lo que trae la parte al abrirla por primera vez: datos de la foja / paciente / equipo + la plantilla del
+    procedimiento (si hay)."""
     pac = paciente_datos(f)
     profs = profesionales(alm)
     out: dict[str, Any] = {}
+    pl = plantilla_para(alm, f, hoja_k)
+    if pl is not None:
+        out.update({k: v for k, v in cargar_json(pl.get("datos")).items() if k not in fh.NO_PLANTILLA})
     for c in fh.campos_que_guardan(fh.parte(hoja_k)):
         if c.get("de"):
             v = resolver(c["de"], f, pac, profs)
             if _txt(v):
                 out[c["k"]] = v
-        elif c.get("def"):
+        elif c.get("def") and c["k"] not in out:
             out[c["k"]] = c["def"]
     return out
 
@@ -636,6 +645,22 @@ def _valor_limpio(c: dict[str, Any], v: Any) -> Any:
     if t in ("opcion", "si_no"):
         op = c.get("op") or fh.SI_NO
         return v if v in op else ""
+    if t == "consumo":
+        out, vistos = [], {}
+        registros = v.to_dict("records") if isinstance(v, pd.DataFrame) else list(v or [])
+        for r in registros:
+            r = r or {}
+            if r.get("usar") is False:
+                continue
+            aid, cant = _txt(r.get("id_articulo")), _valor_limpio({"t": "numero"}, r.get("cantidad"))
+            if not aid or not cant or cant <= 0:
+                continue
+            if aid in vistos:
+                vistos[aid]["cantidad"] += cant
+            else:
+                vistos[aid] = {"id_articulo": aid, "articulo": _txt(r.get("articulo")), "cantidad": cant}
+                out.append(vistos[aid])
+        return out
     if t == "tabla":
         filas = []
         registros = v.to_dict("records") if isinstance(v, pd.DataFrame) else list(v or [])
@@ -665,6 +690,8 @@ def faltantes(hoja_k: str, datos: dict[str, Any]) -> list[str]:
     out = [c["l"] for c in fh.campos_que_guardan(fh.parte(hoja_k)) if c.get("obligatorio") and not datos.get(c["k"])]
     if hoja_k == "anestesia" and not datos.get("tecnicas"):
         out.append("Técnica")
+    if hoja_k == "consumo" and not datos.get("items"):
+        out.append("al menos un artículo (si no se usó nada, marcá «No corresponde»)")
     return out
 
 
@@ -714,6 +741,8 @@ def guardar_hoja(alm: Any, ctx: Contexto, foja_id: str, hoja_k: str, datos: dict
         fila.update({"estado": CONFIRMADA, "responsable": resp, "confirmado_por": ctx.usuario,
                      "confirmado_el": ahora(), "huella": huella_datos(limpio)})
         accion = "Confirmó"
+        if hoja_k == "consumo":
+            _farmacia(alm, ctx, f, limpio.get("items") or [])
     alm.upsert(T_HOJAS, fila)
     antes = cargar_json((previa or {}).get("datos"))
     cambios = [c["l"] for c in fh.campos_que_guardan(p) if json.dumps(antes.get(c["k"]), default=str, sort_keys=True)
@@ -753,6 +782,8 @@ def reabrir(alm: Any, ctx: Contexto, foja_id: str, hoja_k: str, motivo: str) -> 
     if not (ctx.es_admin or (ctx.edita_hoja(f, hoja_k) and (
             ctx.pid == _txt(previa.get("responsable")) or ctx.usuario == _txt(previa.get("confirmado_por"))))):
         raise ErrorFoja("Sólo quien la confirmó (o un administrador) puede reabrirla.")
+    if hoja_k == "consumo":
+        _farmacia(alm, ctx, f, None)
     fila = dict(previa)
     fila.update({"estado": BORRADOR, "confirmado_por": "", "confirmado_el": "", "motivo": _txt(motivo),
                  "actualizado_por": ctx.usuario, "actualizado_el": ahora()})
@@ -798,6 +829,108 @@ def tablero(alm: Any, ctx: Contexto) -> pd.DataFrame:
         return vacio
     return pd.DataFrame(filas).sort_values(["fecha", "hora", "numero"], ascending=[False, False, False]
                                           ).reset_index(drop=True)
+
+
+# ---------------------------------------------------------------------------
+# Farmacia (medicamentos y descartables → Stock Quirófano)
+# ---------------------------------------------------------------------------
+def _farmacia(alm: Any, ctx: Contexto, f: dict[str, Any], items: list[dict[str, Any]] | None) -> None:
+    """Descuenta (o, con ``items=None``, devuelve) en el Stock Quirófano lo usado en la foja."""
+    from vitae.modulos import foja_farmacia as ff
+
+    pac = paciente_datos(f)
+    profs = profesionales(alm)
+    info = {"paciente": _txt(f.get("paciente")), "documento": _txt(pac.get("dni")),
+            "historia_clinica": _txt(pac.get("hc")) or _txt(pac.get("dni")),
+            "procedimiento": _txt(f.get("procedimiento")),
+            "cirujano": nombre_prof(prof_por_id(None, f.get("cirujano", ""), profs)) or _txt(f.get("medico_agenda")),
+            "anestesista": nombre_prof(prof_por_id(None, f.get("anestesista", ""), profs)),
+            "responsable": nombre_prof(ctx.prof) or ctx.usuario}
+    try:
+        if items is None:
+            res = ff.anular(alm.leer(ff.T_STOCK), alm.leer(ff.T_MOV), f["numero"], info)
+        else:
+            res = ff.registrar(alm.leer(ff.T_STOCK), alm.leer(ff.T_MOV), f["numero"], items, info)
+    except ff.ErrorFarmacia as exc:
+        raise ErrorFoja(str(exc)) from exc
+    if res is None:
+        return
+    alm.guardar(ff.T_STOCK, res[0])
+    alm.guardar(ff.T_MOV, res[1])
+    historial(alm, ctx.usuario, f["id"], "consumo", "Devolvió al Stock Quirófano" if items is None
+              else "Descontó del Stock Quirófano",
+              ", ".join(f"{i['articulo']} × {i['cantidad']:g}" for i in (items or []))[:400])
+
+
+# ---------------------------------------------------------------------------
+# Plantillas por procedimiento y profesional (la parte abre ya completa)
+# ---------------------------------------------------------------------------
+def _clave_proc(v: Any) -> str:
+    return " ".join(sorted(set(norm(v).split()) - {"de", "del", "la", "el", "y", "con", "por"}))
+
+
+def _dueno(f: dict[str, Any], hoja_k: str) -> str:
+    p = fh.parte(hoja_k)
+    return _txt(f.get(p.get("plantilla_de") or _CLAVE_ROL.get(p["rol"], "")))
+
+
+def plantillas(alm: Any) -> pd.DataFrame:
+    return alm.leer(T_PLANT)
+
+
+def plantilla_para(alm: Any, f: dict[str, Any], hoja_k: str) -> dict[str, Any] | None:
+    """La plantilla de esa parte para el procedimiento de la foja: la del profesional o, si no, la «para todos»."""
+    df = plantillas(alm)
+    if df.empty or not _txt(f.get("procedimiento")):
+        return None
+    df = df[df["parte"] == hoja_k]
+    clave = set(_clave_proc(f.get("procedimiento")).split())
+    if not clave or df.empty:
+        return None
+    dueno = _dueno(f, hoja_k)
+    mejor, puntos = None, (0, 0, "")
+    for r in df.to_dict("records"):
+        cp = set(r["clave"].split())
+        if not cp or not cp <= clave:  # todas las palabras de la plantilla tienen que estar en el procedimiento
+            continue
+        if r["profesional"] and r["profesional"] != dueno:  # la de otro médico no; la «para todos» sí
+            continue
+        p = (2 if dueno and r["profesional"] == dueno else (1 if not r["profesional"] else 0), len(cp),
+             r["actualizado_el"])
+        if p > puntos:
+            mejor, puntos = r, p
+    return mejor
+
+
+def guardar_plantilla(alm: Any, ctx: Contexto, f: dict[str, Any], hoja_k: str, datos: dict[str, Any],
+                      procedimiento: str, para_todos: bool = False) -> dict[str, Any]:
+    rol = fh.parte(hoja_k)["rol"]
+    if not (ctx.es_admin or (ctx.rol == rol and ctx.ve_foja(f))):
+        raise ErrorFoja("No podés guardar plantillas de esta parte.")
+    proc = _txt(procedimiento)
+    if not _clave_proc(proc):
+        raise ErrorFoja("Escribí el procedimiento de la plantilla.")
+    limpio = {k: v for k, v in limpiar_valores(fh.parte(hoja_k)["campos"], datos).items() if k not in fh.NO_PLANTILLA}
+    if not limpio:
+        raise ErrorFoja("No hay nada para guardar en la plantilla.")
+    prof = "" if para_todos else _dueno(f, hoja_k)
+    df = plantillas(alm)
+    clave = _clave_proc(proc)
+    previa = df[(df["parte"] == hoja_k) & (df["clave"] == clave) & (df["profesional"] == prof)]
+    fila = {"id": previa.iloc[0]["id"] if len(previa) else nuevo_id("T"), "parte": hoja_k, "procedimiento": proc,
+            "clave": clave, "profesional": prof, "datos": volcar_json(limpio), "actualizado_por": ctx.usuario,
+            "actualizado_el": ahora()}
+    alm.upsert(T_PLANT, fila)
+    historial(alm, ctx.usuario, f["id"], hoja_k, "Guardó plantilla", f"{proc} · {len(limpio)} campos")
+    return fila
+
+
+def borrar_plantilla(alm: Any, ctx: Contexto, pid: str) -> None:
+    if not ctx.es_admin:
+        raise ErrorFoja("Sólo un administrador borra plantillas.")
+    df = plantillas(alm)
+    alm.guardar(T_PLANT, df[df["id"] != _txt(pid)])
+    historial(alm, ctx.usuario, "", "", "Borró plantilla", pid)
 
 
 # ---------------------------------------------------------------------------
