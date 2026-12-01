@@ -16,6 +16,8 @@ GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
         ("Evolución anual", ":material/query_stats:"),
     ]),
     ("Facturación y cobros", [
+        ("Presupuestos VMR", ":material/request_page:"),
+        ("Presupuestos VM", ":material/request_page:"),
         ("Prácticas VMR", ":material/receipt_long:"),
         ("Prácticas VM", ":material/receipt_long:"),
         ("Facturación VMR", ":material/request_quote:"),

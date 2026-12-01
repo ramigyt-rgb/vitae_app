@@ -150,6 +150,40 @@ MODULES: Dict[str, Dict[str, Any]] = {
             ("observaciones", "textarea", False),
         ],
     },
+    "Presupuestos VMR": {
+        "table": "presupuestos_vmr",
+        "empresa": "VMR",
+        "tipo": "presupuestos",
+        "descripcion": "Presupuestos de VMR a pacientes particulares (IVA 21 % discriminado) u obras sociales (IVA "
+                       "incluido, sin discriminar). Datos de pacientes: no los usa la IA.",
+        "fields": [
+            ("numero", "text", True),
+            ("fecha", "date", True),
+            ("destinatario", "select", True, ["Particular", "Obra social"]),
+            ("paciente", "text", False),
+            ("obra_social", "text", False),
+            ("titulo", "text", False),
+            ("total", "money", False),
+            ("estado", "select", True, ["Pendiente", "Aceptado", "Rechazado", "Anulado"]),
+        ],
+    },
+    "Presupuestos VM": {
+        "table": "presupuestos_vm",
+        "empresa": "VM",
+        "tipo": "presupuestos",
+        "descripcion": "Presupuestos de VM (cirugías por ítems) a pacientes particulares (IVA 21 % discriminado) u "
+                       "obras sociales (IVA incluido, sin discriminar). Datos de pacientes: no los usa la IA.",
+        "fields": [
+            ("numero", "text", True),
+            ("fecha", "date", True),
+            ("destinatario", "select", True, ["Particular", "Obra social"]),
+            ("paciente", "text", False),
+            ("obra_social", "text", False),
+            ("titulo", "text", False),
+            ("total", "money", False),
+            ("estado", "select", True, ["Pendiente", "Aceptado", "Rechazado", "Anulado"]),
+        ],
+    },
     "Medicamentos Fertilidad": {
         "table": "med_movimientos",
         "empresa": "VMR",
