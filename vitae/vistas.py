@@ -485,6 +485,7 @@ _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formular
                         "cuenta_corriente_vmr_pagos": "Proveedores VMR",
                         "med_catalogo": "Medicamentos Fertilidad", "med_precios_historial": "Medicamentos Fertilidad",
                         "med_sobrantes_notas": "Medicamentos Fertilidad",
+                        "farmacia_lotes": "Farmacia",
                         "cuenta_corriente_vm_pagos": "Proveedores VM",
                         "foja_hojas": "Foja Quirúrgica", "foja_profesionales": "Foja Quirúrgica",
                         "foja_historial": "Foja Quirúrgica",
@@ -22276,38 +22277,28 @@ def render_facturacion_pro(
 
                 df_movimientos_farmacia = pd.DataFrame()
 
+            from vitae.modulos import farmacia_guardado as _farm_guardado
+            from vitae.modulos import farmacia_lotes as _farm_lotes
+
+            _usuario_farm = str((_auth_current_user() or {}).get("usuario") or "")
+            try:
+                df_lotes_farmacia = get_df(_farm_lotes.TABLA)
+            except Exception:
+                df_lotes_farmacia = pd.DataFrame()
+
             render_farmacia_pro(
-
                 df_stock=df_base,
-
                 df_movimientos=df_movimientos_farmacia,
-
-                guardar_stock_callback=lambda df_nuevo: (
-
-                    sync_df_to_sheet(
-
-                        "farmacia",
-
-                        df_nuevo,
-
-                    )
-
-                ),
-
-                guardar_movimientos_callback=lambda df_nuevo: (
-
-                    sync_df_to_sheet(
-
-                        "farmacia_movimientos",
-
-                        df_nuevo,
-
-                    )
-
-                ),
-
-                usuario=str((_auth_current_user() or {}).get("usuario") or ""),
-
+                guardar_stock_callback=lambda df_nuevo: _farm_guardado.guardar_stock(
+                    df_nuevo, leer=get_df, escribir=sync_df_to_sheet, usuario=_usuario_farm,
+                    sistema=_permisos_fn.sistema),
+                guardar_movimientos_callback=lambda df_nuevo: _farm_guardado.guardar_movimientos(
+                    df_nuevo, leer=get_df, escribir=sync_df_to_sheet, usuario=_usuario_farm),
+                usuario=_usuario_farm,
+                df_lotes=df_lotes_farmacia,
+                guardar_lotes_callback=lambda df_nuevo: _farm_guardado.guardar_lotes(
+                    df_nuevo, leer=get_df, escribir=sync_df_to_sheet, usuario=_usuario_farm),
+                leer_auditoria=lambda: get_df(_farm_guardado.HISTORIAL),
             )
 
             return

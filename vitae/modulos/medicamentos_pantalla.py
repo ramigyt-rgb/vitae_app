@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 import pandas as pd
 
+from vitae.core import auditoria
 from vitae.modulos import medicamentos as md
 
 K = "medf"
@@ -44,12 +45,39 @@ def _excel(hojas: dict[str, pd.DataFrame]) -> bytes:
     return buf.getvalue()
 
 
+HISTORIAL = "med_auditoria"
+NOMBRES_HISTORIAL = {md.TABLA: "Movimientos", md.TABLA_CATALOGO: "Catálogo", md.TABLA_SOBRANTES: "Sobrantes"}
+
+
+def _clave_sob(r: dict[str, Any]) -> str:
+    return "|".join(str(r.get(c, "") or "").strip() for c in ("med_id", "lote", "vencimiento"))
+
+
+def cambios(ctx: dict[str, Any], pestanas: dict[str, pd.DataFrame]) -> list[dict[str, str]]:
+    """Filas de historial (quién, cuándo, antes y después) de las pestañas del módulo que se van a guardar."""
+    reglas = {md.TABLA: ("id", lambda r: f"{r.get('tipo', '')} · {r.get('medicamento', '')} · lote {r.get('lote', '')}"),
+              md.TABLA_CATALOGO: ("id", "nombre"),
+              md.TABLA_SOBRANTES: (_clave_sob, lambda r: f"{r.get('med_id', '')} · lote {r.get('lote', '')}")}
+    filas: list[dict[str, str]] = []
+    for t, df in pestanas.items():
+        if t not in reglas:
+            continue
+        clave, registro = reglas[t]
+        try:
+            filas += auditoria.diferencias(ctx["leer"](t), df, pestana=t, usuario=ctx.get("usuario", ""),
+                                           clave=clave, registro=registro)
+        except Exception as exc:  # el historial nunca frena el guardado
+            print(f"[med_auditoria] {t}: {type(exc).__name__}")
+    return filas
+
+
 def _guardar(st: Any, ctx: dict[str, Any], pestanas: dict[str, pd.DataFrame], aviso: str) -> bool:
     """Las pestañas del módulo con los permisos del usuario; lo que toca otros módulos (caja, banco, cuenta
     corriente) lo hace la app."""
     from vitae.core import permisos
 
     propias = {md.TABLA, md.TABLA_CATALOGO, md.TABLA_PRECIOS, md.TABLA_SOBRANTES}
+    historial = cambios(ctx, pestanas)
     try:
         for t, df in pestanas.items():
             if t in propias:
@@ -63,6 +91,7 @@ def _guardar(st: Any, ctx: dict[str, Any], pestanas: dict[str, pd.DataFrame], av
         st.error(f"No se pudo guardar: {exc}" if isinstance(exc, PermissionError)
                  else f"No se pudo guardar ({type(exc).__name__}). Probá de nuevo.")
         return False
+    ctx.get("anotar", auditoria.anotar)(HISTORIAL, historial)
     st.session_state[f"{K}_aviso"] = aviso
     st.rerun()
     return True
@@ -714,6 +743,8 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
     secciones = ["Stock", "Entregar", "Préstamos", "Ingresos", "Precios", "Control físico", "Sobrantes", "Consumo"]
     if ctx["ve_costos"]:
         secciones += ["Análisis", "Configuración", "Importar"]
+    if auditoria.puede_ver(ctx["usuario"]):
+        secciones.append("Historial")
     seccion = st.segmented_control("Sección", secciones, default="Stock", key=f"{K}_seccion",
                                    label_visibility="collapsed") or "Stock"
     if seccion == "Stock":
@@ -738,3 +769,5 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
         _configuracion(st, ctx, cat, mov)
     elif seccion == "Importar":
         _importar(st, ctx, cat, mov)
+    elif seccion == "Historial" and auditoria.puede_ver(ctx["usuario"]):
+        auditoria.render(st, _leer(HISTORIAL), clave=f"{K}_hist", nombres_pestana=NOMBRES_HISTORIAL)

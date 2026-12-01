@@ -4,6 +4,9 @@ def render_farmacia_pro(
     guardar_stock_callback=None,
     guardar_movimientos_callback=None,
     usuario="",
+    df_lotes=None,
+    guardar_lotes_callback=None,
+    leer_auditoria=None,
 ):
     """
     Gestión profesional de Farmacia VITAE.
@@ -645,11 +648,15 @@ def render_farmacia_pro(
 
     # Una sección por vez (antes eran pestañas: se cargaban las tres juntas).
     _secciones_farmacia = ["Resumen", "Stock Quirófano", "Stock Farmacia", "Provisión por paciente",
-                           "Catálogo", "Historial"]
+                           "Catálogo"]
     from vitae.modulos import farmacia_recuento as _recuento
+
+    from vitae.core import auditoria as _auditoria
 
     if _recuento.puede(usuario):  # recuento de stock: sólo rchar
         _secciones_farmacia.insert(3, "Recuento")
+    if _auditoria.puede_ver(usuario):  # historial: sólo rchar
+        _secciones_farmacia.append("Historial")
     if stock.empty:
         # Sin artículos, lo primero es cargar el catálogo.
         _secciones_farmacia = ["Catálogo"] + [x for x in _secciones_farmacia if x != "Catálogo"]
@@ -1954,7 +1961,8 @@ def render_farmacia_pro(
         render_provision_paciente()
 
     if seccion == "Recuento":
-        _recuento.render(st, stock=stock, movs=movimientos, usuario=usuario, guardar=guardar_cambios)
+        _recuento.render(st, stock=stock, movs=movimientos, usuario=usuario, guardar=guardar_cambios,
+                         lotes=df_lotes, guardar_lotes=guardar_lotes_callback)
 
     # =====================================================
     # CATÁLOGO COMPARTIDO
@@ -2203,9 +2211,19 @@ def render_farmacia_pro(
     # HISTORIAL Y AUDITORÍA
     # =====================================================
 
-    if seccion == "Historial":
+    if seccion == "Historial" and _auditoria.puede_ver(usuario):
         st.markdown("#### Historial de movimientos y auditoría")
-        if movimientos.empty:
+        _vista_hist = st.segmented_control("Ver", ["Movimientos", "Cambios"], default="Movimientos",
+                                           key="farmacia_hist_vista", label_visibility="collapsed") or "Movimientos"
+        if _vista_hist == "Cambios":
+            from vitae.modulos.farmacia_guardado import NOMBRES as _nombres_hist
+
+            try:
+                _raw_hist = leer_auditoria() if callable(leer_auditoria) else None
+            except Exception:
+                _raw_hist = None
+            _auditoria.render(st, _raw_hist, clave="farmacia_aud", nombres_pestana=_nombres_hist)
+        elif movimientos.empty:
             st.info("Todavía no hay movimientos registrados.")
         else:
             historial = movimientos.copy()
