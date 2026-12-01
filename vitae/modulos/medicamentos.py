@@ -37,8 +37,9 @@ STOCK_INICIAL, INGRESO, ENTREGA, PRESTAMO, DEVOLUCION, AJUSTE, TRASPASO, CONTROL
     "Stock inicial", "Ingreso", "Entrega", "Préstamo", "Devolución", "Ajuste", "Traspaso", "Control")
 PARTICULAR, OSDE, USO_INTERNO, SIN_DATO = "Particular", "OSDE", "Uso interno", "Sin dato"
 MODALIDADES = [PARTICULAR, OSDE, PRESTAMO, USO_INTERNO]
-EFECTIVO, BANCO = "Efectivo", "Banco"
-FORMAS_COBRO = [EFECTIVO, BANCO]
+EFECTIVO, EFECTIVO_USD, BANCO = "Efectivo", "Efectivo en dólares", "Banco"
+FORMAS_COBRO = [EFECTIVO, EFECTIVO_USD, BANCO]
+TABLA_CAJA_VMR = "caja_vmr"  # el efectivo de medicación entra en Caja VMR → Efectivo (parte Efectivo Medicación)
 ACTIVO, ANULADO = "Activo", "Anulado"
 DIAS_PRESTAMO = 7
 ORIGEN_PLANILLA = "Planilla"
@@ -633,12 +634,14 @@ def registrar_entrega(mov: pd.DataFrame | None, cat: pd.DataFrame, *, fecha_: An
 
 
 def registrar_cobro(mov: pd.DataFrame, entrega_id: str, *, forma: str, caja: pd.DataFrame | None,
-                    caja_hist: pd.DataFrame | None, banco: pd.DataFrame | None, usuario: str
+                    caja_hist: pd.DataFrame | None, banco: pd.DataFrame | None, usuario: str,
+                    caja_vmr: pd.DataFrame | None = None, dolares: float = 0.0, cotizacion: float = 0.0
                     ) -> tuple[pd.DataFrame, dict[str, pd.DataFrame], str, str]:
-    """Efectivo → ingreso con recibo en Caja Administración; banco → entrada en Banco Macro VMR.
-    → (movimientos con la referencia, pestañas a guardar, id del ingreso en caja, error)."""
+    """Efectivo (pesos o dólares) → ingreso en **Caja VMR → Efectivo, parte Efectivo Medicación** (desde dic-2026; lo
+    pidió Ramiro: ya no pasa por Caja Administración), con el paciente como «Quién» para el recibo de Caja VMR;
+    banco → entrada en Banco Macro VMR. ``caja``/``caja_hist`` (Caja Administración) quedan para anular lo viejo.
+    → (movimientos con la referencia, pestañas a guardar, fila de Caja VMR (str) o «», error)."""
     from vitae.modulos import caja as cj
-    from vitae.modulos import caja_administracion as ca
 
     m = normalizar_mov(mov)
     sel = m[(m["entrega_id"] == entrega_id) & (m["estado"] != ANULADO)]
@@ -652,14 +655,20 @@ def registrar_cobro(mov: pd.DataFrame, entrega_id: str, *, forma: str, caja: pd.
                         .apply(lambda s: s.map(numero).sum()).items())
     concepto = f"Medicamentos: {detalle}"[:180]
     ref = f"[MED:{entrega_id}]"
-    if forma == EFECTIVO:
-        c2, h2, caja_id, err = ca.alta(caja, caja_hist, usuario=usuario, tipo=ca.INGRESO, fecha_=f0["fecha"], importe=total,
-                                       paciente=f0["paciente"], concepto=concepto,
-                                       observaciones=f"{ref} Remito {f0['remito']}")
-        if err:
-            return m, {}, "", err
-        m.loc[m["entrega_id"] == entrega_id, "ref_cobro"] = caja_id
-        return m, {ca.TABLA: c2, ca.TABLA_HISTORIAL: h2}, caja_id, ""
+    if forma in (EFECTIVO, EFECTIVO_USD):
+        usd = forma == EFECTIVO_USD
+        if usd and (not dolares or dolares <= 0):
+            return m, {}, "", "Escribí cuántos dólares entregó."
+        obs = f"Medicamentos Fertilidad {ref} · Remito {f0['remito']} · {concepto}"
+        if usd:
+            obs += f" · {pesos(total)} a US$ 1 = {pesos(cotizacion)}" if cotizacion else ""
+        c = caja_vmr.copy() if isinstance(caja_vmr, pd.DataFrame) else pd.DataFrame()
+        c2 = cj.fila_nueva(c, fecha=f0["fecha"], concepto=f"COBRO MEDICAMENTOS {f0['paciente']}",
+                           entrada=round(float(dolares), 2) if usd else total, moneda="USD" if usd else "ARS",
+                           quien=_txt(f0["paciente"]), medio="Efectivo", observaciones=obs, caja=cj.EFECTIVO,
+                           frasco=cj.EFECTIVO_MEDICACION, categoria="Ingreso")
+        m.loc[m["entrega_id"] == entrega_id, "ref_cobro"] = TABLA_CAJA_VMR
+        return m, {TABLA_CAJA_VMR: c2}, str(len(c2) - 1), ""
     b = banco.copy() if isinstance(banco, pd.DataFrame) else pd.DataFrame()
     b2 = cj.fila_nueva(b, fecha=f0["fecha"], concepto=f"COBRO MEDICAMENTOS {f0['paciente']}", entrada=total,
                        medio="Transferencia", observaciones=f"Medicamentos Fertilidad {ref} · {concepto}",
@@ -671,9 +680,9 @@ def registrar_cobro(mov: pd.DataFrame, entrega_id: str, *, forma: str, caja: pd.
 
 
 def anular_entrega(mov: pd.DataFrame, entrega_id: str, motivo: str, *, usuario: str, caja: pd.DataFrame | None = None,
-                   caja_hist: pd.DataFrame | None = None, banco: pd.DataFrame | None = None
-                   ) -> tuple[pd.DataFrame | None, dict[str, pd.DataFrame], str]:
-    """La medicación vuelve al stock; el cobro se anula en la caja o sale del banco."""
+                   caja_hist: pd.DataFrame | None = None, banco: pd.DataFrame | None = None,
+                   caja_vmr: pd.DataFrame | None = None) -> tuple[pd.DataFrame | None, dict[str, pd.DataFrame], str]:
+    """La medicación vuelve al stock; el cobro se anula en la caja o sale del banco / de Caja VMR."""
     from vitae.modulos import caja_administracion as ca
 
     if not _txt(motivo):
@@ -691,6 +700,20 @@ def anular_entrega(mov: pd.DataFrame, entrega_id: str, motivo: str, *, usuario: 
         if len(b):
             marca_ = b.apply(lambda r: any(f"[MED:{entrega_id}]" in _txt(v) for v in r), axis=1)
             extra[TABLA_BANCO] = b[~marca_].reset_index(drop=True)
+    elif ref == TABLA_CAJA_VMR:
+        # En Caja VMR no se borra la fila (el N° de recibo es la fila): sale lo mismo de Efectivo Medicación.
+        from vitae.modulos import caja as cj
+
+        c = caja_vmr.copy() if isinstance(caja_vmr, pd.DataFrame) else pd.DataFrame()
+        fila = cobro_en_caja_vmr(c, entrega_id)
+        if fila is not None:
+            d = cj.preparar(c.iloc[[fila]])
+            r = d.iloc[0]
+            extra[TABLA_CAJA_VMR] = cj.fila_nueva(
+                c, fecha=date.today(), concepto=f"ANULACIÓN COBRO MEDICAMENTOS {_txt(m.at[sel[0], 'paciente'])}",
+                salida=float(r["_entrada"]), moneda=r["_moneda"], quien=_txt(m.at[sel[0], "paciente"]), medio="Efectivo",
+                observaciones=f"Anula [MED:{entrega_id}] · {_txt(motivo)}", caja=cj.EFECTIVO,
+                frasco=cj.EFECTIVO_MEDICACION, categoria="Egreso")
     elif ref:
         c2, h2, err = ca.anular(caja, caja_hist, ref, f"Entrega de medicamentos anulada: {motivo}", usuario=usuario)
         if err:
@@ -699,6 +722,17 @@ def anular_entrega(mov: pd.DataFrame, entrega_id: str, motivo: str, *, usuario: 
     m.loc[sel, "estado"] = ANULADO
     m.loc[sel, "motivo"] = _txt(motivo)
     return m, extra, ""
+
+
+def cobro_en_caja_vmr(caja_vmr: pd.DataFrame | None, entrega_id: str) -> int | None:
+    """Posición (fila) del cobro en efectivo de una entrega en Caja VMR, o None."""
+    if not isinstance(caja_vmr, pd.DataFrame) or caja_vmr.empty:
+        return None
+    marca_ = f"[MED:{entrega_id}]"
+    for pos, (_, r) in enumerate(caja_vmr.iterrows()):
+        if any(marca_ in _txt(v) and not _txt(v).startswith("Anula") for v in r):
+            return pos
+    return None
 
 
 def prestamos(d: pd.DataFrame, hoy: date | None = None) -> pd.DataFrame:

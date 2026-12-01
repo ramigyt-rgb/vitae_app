@@ -73,7 +73,8 @@ EMERGENCIA = "Fondo de emergencia"
 CAJAS_INTERNAS = {"caja_vmr": [EFECTIVO, MERCADO_PAGO, MEDICACION, EMERGENCIA]}
 # Frascos con monto a devolver (cargados a mano): una pestaña por caja, p. ej. ``caja_vmr_frascos``.
 COLS_METAS = ["caja", "frasco", "a_devolver", "moneda", "nota", "actualizado_por", "actualizado_el"]
-FRASCOS_BASE = {"caja_vmr": {MERCADO_PAGO: ["Reserva"]}}
+EFECTIVO_MEDICACION = "Efectivo Medicación"  # parte del Efectivo de Caja VMR: cobros de medicación en efectivo
+FRASCOS_BASE = {"caja_vmr": {MERCADO_PAGO: ["Reserva"], EFECTIVO: [EFECTIVO_MEDICACION]}}
 TRANSFERENCIA = "Transferencia"
 FRASCO = "Frasco"
 FONDO_RUBRO = {ALQUILERES: "#E4F1D8", GASTOS_COMUNES: "#FBE4D8", GENERAL: "transparent"}
@@ -1047,8 +1048,12 @@ def distribucion_html(d: pd.DataFrame, mes: str, tabla: str, cajas: list[str], t
         if c in hay_usd:  # la parte en dólares de la caja, aparte (nunca sumada a los pesos)
             u = usd["por_caja"][c]
             dolares = f'<div class="vu">{dinero(u["saldo"], "USD")}</div>'
-            lineas.append(f'<div class="sep"><span>Entradas US$</span><b class="e">{dinero(u["entradas_propias"], "USD")}</b></div>')
-            lineas.append(f'<div><span>Salidas US$</span><b class="s">{dinero(u["salidas_propias"], "USD")}</b></div>')
+            lineas.append(f'<div class="sep"><span>Entradas</span><b class="e">{dinero(u["entradas_propias"], "USD")}</b></div>')
+            lineas.append(f'<div><span>Salidas</span><b class="s">{dinero(u["salidas_propias"], "USD")}</b></div>')
+            fr_u = {f: v for f, v in frascos(d, c, tabla, hasta, "USD").items() if abs(v) > 0.004}
+            if fr_u:
+                lineas.append(f'<div><span>Disponible</span><b>{dinero(u["saldo"] - sum(fr_u.values()), "USD")}</b></div>')
+                lineas += [f'<div><span>🫙 {html.escape(f)}</span><b>{dinero(v, "USD")}</b></div>' for f, v in fr_u.items()]
         tarjetas.append(
             f'<div class="cj-caja" style="border-top-color:{color}"><div class="n"><i style="background:{color}"></i>'
             f'{html.escape(c)}<em>{pct:.0f}%</em></div><div class="v">{pesos(r["saldo"])}</div>{dolares}'
