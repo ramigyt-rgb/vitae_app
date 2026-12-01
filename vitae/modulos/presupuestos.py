@@ -57,7 +57,8 @@ COLUMNAS = ["id", "numero", "fecha", "vigencia_dias", "destinatario", "paciente"
             "items", "subtotal", "iva", "total", "estado", "observaciones", "motivo_estado", "creado_por", "creado_el",
             "modificado_por", "modificado_el", "moneda", "cotizacion", "cotizacion_el", "total_ars", "total_usd"]
 COLS_PRECIOS = ["id", "categoria", "item", "precio_particular", "precio_obra_social", "lleva_iva", "activo",
-                "actualizado_por", "actualizado_el", "moneda"]
+                "actualizado_por", "actualizado_el", "moneda", "precio_no_convenida", "nombres_practicas"]
+NO_CONVENIDA = "No convenida"
 COLS_ITEMS = ["Categoría", "Detalle", "Cantidad", "Precio", "IVA"]
 
 
@@ -295,16 +296,23 @@ def calcular(items: pd.DataFrame, destinatario: str) -> dict[str, Any]:
 
 
 def precio_de(fila: dict[str, Any] | pd.Series, destinatario: str, moneda: str = ARS,
-              cotizacion: float | None = None) -> tuple[float, bool]:
-    """(precio, lleva IVA) de un renglón de la lista, en la moneda del presupuesto. A obra social (siempre en pesos):
-    su precio (IVA incluido); si no tiene, el particular en pesos más el IVA si lo lleva. Particular: el precio de la
-    lista (US$ o $) pasado a la moneda pedida con la cotización."""
+              cotizacion: float | None = None, convenido: float | None = None) -> tuple[float, bool]:
+    """(precio, lleva IVA) de un renglón de la lista, en la moneda del presupuesto.
+    - Obra social **convenida** (``convenido`` = su valor vigente, en pesos con IVA incluido): ese valor.
+    - Obra social **no convenida** (o convenida sin valor para esa práctica): el valor «No convenidas» (US$ o $,
+      final), pasado a la moneda pedida; si no tiene, el de obra social viejo o el particular más IVA.
+    - Particular: el precio particular (US$ o $) pasado a la moneda pedida."""
     part, os_, iva = numero(fila.get("precio_particular")), numero(fila.get("precio_obra_social")), _si(fila.get("lleva_iva"))
+    nc = numero(fila.get("precio_no_convenida"))
     mon = moneda_de(fila.get("moneda"))
     if destinatario == OBRA_SOCIAL:
+        if convenido is not None and convenido > 0:
+            return convertir(float(convenido), ARS, moneda, cotizacion), False
+        if nc > 0:
+            return convertir(nc, mon, moneda, cotizacion), False
         if os_ > 0:
-            return os_, False
-        p = convertir(part, mon, ARS, cotizacion)
+            return convertir(os_, ARS, moneda, cotizacion), False
+        p = convertir(part, mon, moneda, cotizacion)
         return (round(p * (1 + IVA), 2) if iva else p), False
     return convertir(part, mon, moneda, cotizacion), iva
 
@@ -312,20 +320,19 @@ def precio_de(fila: dict[str, Any] | pd.Series, destinatario: str, moneda: str =
 def necesita_cotizacion(precios: pd.DataFrame | None, ids: list[str], destinatario: str, moneda: str) -> bool:
     p = normalizar_precios(precios)
     p = p[p["id"].isin(ids)]
-    if destinatario == OBRA_SOCIAL:
-        return bool(((p["precio_obra_social"].map(numero) <= 0) & (p["moneda"] == USD)).any())
-    return bool((p["moneda"] != moneda).any())
+    return bool((p["moneda"] != moneda).any() or (destinatario == OBRA_SOCIAL and moneda == USD))
 
 
 def renglones_de_lista(precios: pd.DataFrame | None, ids: list[str], destinatario: str, moneda: str = ARS,
-                       cotizacion: float | None = None) -> pd.DataFrame:
+                       cotizacion: float | None = None, convenidos: dict[str, float] | None = None) -> pd.DataFrame:
+    """``convenidos``: id de práctica → valor vigente de la obra social convenida del presupuesto."""
     p = normalizar_precios(precios).set_index("id")
     filas = []
     for i in ids:
         if i not in p.index:
             continue
         f = p.loc[i]
-        precio, _ = precio_de(f, destinatario, moneda, cotizacion)
+        precio, _ = precio_de(f, destinatario, moneda, cotizacion, (convenidos or {}).get(i))
         filas.append({"Categoría": f["categoria"] or "Otro", "Detalle": f["item"], "Cantidad": 1.0, "Precio": precio,
                       "IVA": _si(f["lleva_iva"])})  # la marca queda aunque sea obra social (por si se cambia)
     return limpiar_items(pd.DataFrame(filas, columns=COLS_ITEMS))
@@ -345,7 +352,8 @@ def renglones_medicamentos(catalogo: pd.DataFrame | None, ids: list[str], moneda
 
 
 def con_destinatario(items: pd.DataFrame, antes: str, ahora: str, precios: pd.DataFrame | None = None,
-                     moneda: str = ARS, cotizacion: float | None = None) -> pd.DataFrame:
+                     moneda: str = ARS, cotizacion: float | None = None,
+                     convenidos: dict[str, float] | None = None) -> pd.DataFrame:
     """Al pasar de particular a obra social (o al revés): lo que está en la lista de precios toma el precio de la
     lista para el nuevo destinatario; lo demás que lleva IVA lo suma o lo saca. ``moneda`` = la del presupuesto
     (a obra social siempre pesos)."""
@@ -356,14 +364,14 @@ def con_destinatario(items: pd.DataFrame, antes: str, ahora: str, precios: pd.Da
     for i, r in it.iterrows():
         f = lista.get((_norm(r["Categoría"]), _norm(r["Detalle"])))
         if f is not None:
-            it.at[i, "Precio"] = precio_de(f, ahora, moneda, cotizacion)[0]
+            it.at[i, "Precio"] = precio_de(f, ahora, moneda, cotizacion, (convenidos or {}).get(f["id"]))[0]
         elif r["IVA"]:
             it.at[i, "Precio"] = round(r["Precio"] * (1 + IVA) if ahora == OBRA_SOCIAL else r["Precio"] / (1 + IVA), 2)
     return it
 
 
 def con_moneda(items: pd.DataFrame, antes: str, ahora: str, destinatario: str, precios: pd.DataFrame | None,
-               cotizacion: float | None) -> pd.DataFrame:
+               cotizacion: float | None, convenidos: dict[str, float] | None = None) -> pd.DataFrame:
     """Al cambiar la moneda del presupuesto: lo de la lista toma su precio de referencia pasado a la nueva moneda;
     lo demás (agregado a mano, medicamentos) se convierte con la cotización."""
     it = limpiar_items(items)
@@ -373,9 +381,24 @@ def con_moneda(items: pd.DataFrame, antes: str, ahora: str, destinatario: str, p
     for i, r in it.iterrows():
         f = lista.get((_norm(r["Categoría"]), _norm(r["Detalle"])))
         if f is not None:
-            it.at[i, "Precio"] = precio_de(f, destinatario, ahora, cotizacion)[0]
+            it.at[i, "Precio"] = precio_de(f, destinatario, ahora, cotizacion, (convenidos or {}).get(f["id"]))[0]
         else:
             it.at[i, "Precio"] = convertir(r["Precio"], antes, ahora, cotizacion)
+    return it
+
+
+def repreciar(items: pd.DataFrame, destinatario: str, moneda: str, precios: pd.DataFrame | None,
+              cotizacion: float | None, convenidos: dict[str, float] | None = None) -> pd.DataFrame:
+    """Lo que viene de la lista toma su precio para este destinatario / obra social / moneda (al cambiar de obra
+    social); lo agregado a mano queda igual."""
+    it = limpiar_items(items)
+    if it.empty:
+        return it
+    lista = {(_norm(r["categoria"] or "Otro"), _norm(r["item"])): r for r in normalizar_precios(precios).to_dict("records")}
+    for i, r in it.iterrows():
+        f = lista.get((_norm(r["Categoría"]), _norm(r["Detalle"])))
+        if f is not None:
+            it.at[i, "Precio"] = precio_de(f, destinatario, moneda, cotizacion, (convenidos or {}).get(f["id"]))[0]
     return it
 
 
@@ -400,7 +423,7 @@ def siguiente_numero(raw: pd.DataFrame | None, prefijo: str, anio: int) -> str:
 def validar(datos: dict[str, Any], items: pd.DataFrame) -> str:
     if datos.get("destinatario") not in DESTINATARIOS:
         return "Elegí si es para un particular o una obra social."
-    if datos.get("destinatario") == PARTICULAR and datos.get("moneda") == USD and not numero(datos.get("cotizacion")):
+    if datos.get("moneda") == USD and not numero(datos.get("cotizacion")):
         return "Falta la cotización del dólar."
     if not _txt(datos.get("paciente")) and not _txt(datos.get("obra_social")):
         return "Poné el paciente o la obra social."
@@ -415,7 +438,7 @@ def validar(datos: dict[str, Any], items: pd.DataFrame) -> str:
 
 def _fila(datos: dict[str, Any], items: pd.DataFrame) -> dict[str, str]:
     cuenta = calcular(items, datos["destinatario"])
-    moneda = ARS if datos["destinatario"] == OBRA_SOCIAL else (USD if datos.get("moneda") == USD else ARS)
+    moneda = USD if datos.get("moneda") == USD else ARS  # obra social convenida: la pantalla la deja en pesos
     cot = numero(datos.get("cotizacion"))
     ars, usd = equivalente(cuenta["total"], moneda, cot)
     return {"moneda": moneda, "cotizacion": f"{cot:.2f}" if cot else "", "cotizacion_el": _txt(datos.get("cotizacion_el")),
@@ -538,19 +561,27 @@ def aplicar_precios(precios: pd.DataFrame | None, editado: pd.DataFrame, *, usua
         if clave in vistos:
             return normalizar_precios(precios), f"«{item}» está dos veces en la misma categoría."
         vistos.add(clave)
-        part, os_ = numero(r.get("Particular (sin IVA)")), numero(r.get("Obra social (IVA incluido)"))
-        if part < 0 or os_ < 0:
-            return normalizar_precios(precios), f"«{item}»: el precio no puede ser negativo."
         id_ = _txt(r.get("_id")) or f"PP-{uuid.uuid4().hex[:8].upper()}"
+        p = previos.get(id_)
+        part = numero(r.get("Particular", r.get("Particular (sin IVA)")))
+        os_ = numero(r["Obra social (IVA incluido)"]) if "Obra social (IVA incluido)" in r else \
+            numero(p["precio_obra_social"]) if p is not None else 0.0
+        nc = numero(r["No convenidas"]) if "No convenidas" in r else \
+            numero(p["precio_no_convenida"]) if p is not None else 0.0
+        if part < 0 or os_ < 0 or nc < 0:
+            return normalizar_precios(precios), f"«{item}»: el precio no puede ser negativo."
+        nombres = _txt(r["Nombres en Prácticas"]) if "Nombres en Prácticas" in r else \
+            (p["nombres_practicas"] if p is not None else "")
         fila = {"id": id_, "categoria": _txt(r.get("Categoría")) or "Otro", "item": item,
                 "precio_particular": f"{part:.2f}" if part else "", "precio_obra_social": f"{os_:.2f}" if os_ else "",
                 "lleva_iva": "SI" if _si(r.get("Lleva IVA")) else "NO",
                 "activo": "SI" if (r.get("Activo") is None or _si(r.get("Activo"))) else "NO",
                 "actualizado_por": usuario, "actualizado_el": sello,
-                "moneda": moneda_de(r.get("Moneda"))}
-        p = previos.get(id_)
+                "moneda": moneda_de(r.get("Moneda")), "precio_no_convenida": f"{nc:.2f}" if nc else "",
+                "nombres_practicas": nombres}
         if p is not None and all(p[c] == fila[c] for c in ("categoria", "item", "precio_particular",
-                                                           "precio_obra_social", "lleva_iva", "activo", "moneda")):
+                                                           "precio_obra_social", "lleva_iva", "activo", "moneda",
+                                                           "precio_no_convenida", "nombres_practicas")):
             fila["actualizado_por"], fila["actualizado_el"] = p["actualizado_por"], p["actualizado_el"]
         filas.append(fila)
     return pd.DataFrame(filas, columns=COLS_PRECIOS), ""
@@ -624,7 +655,7 @@ def pdf(fila: dict[str, Any] | pd.Series, empresa: str, logo: Any = None) -> byt
                                ("TOPPADDING", (0, 0), (-1, -1), 1.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.5)]))
     c += [Spacer(1, 10), datos, Spacer(1, 10)]
     dest = _txt(r.get("destinatario")) or PARTICULAR
-    mon = USD if _txt(r.get("moneda")).upper() == USD and dest == PARTICULAR else ARS
+    mon = USD if _txt(r.get("moneda")).upper() == USD else ARS
     cot = numero(r.get("cotizacion"))
     cuenta = calcular(items_de(r.get("items")), dest)
     it = cuenta["items"]
@@ -653,7 +684,7 @@ def pdf(fila: dict[str, Any] | pd.Series, empresa: str, logo: Any = None) -> byt
                             ("LINEABOVE", (0, -1), (-1, -1), 0.8, colors.HexColor(bordo)),
                             ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
     c += [Spacer(1, 6), KeepTogether([tt])]
-    if dest == PARTICULAR and cot:
+    if cot and (dest == PARTICULAR or mon == USD):  # obra social convenida: sólo pesos
         ars, usd = equivalente(cuenta["total"], mon, cot)
         otro = f"{pesos(ars)}" if mon == USD else f"{dinero(usd, USD)}"
         cuando = _txt(r.get("cotizacion_el"))
