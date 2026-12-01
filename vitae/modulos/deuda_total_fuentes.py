@@ -3,7 +3,7 @@
 - Deudas impositivas VMR / VM → F 931, IVA, anticipo de ganancias, ganancias, actividades económicas (DGR),
   sindicatos (ATSA-FATSA), municipalidad y otros impuestos (lo impago; lo que está en plan de pagos va por Planes).
 - Planes de pagos y préstamos → planes de pago ARCA / DGR y préstamos bancarios (lo que falta pagar).
-- Cuenta corriente VMR / VM → proveedores en pesos y en dólares (saldo a pagar).
+- Proveedores VMR / VM (cuenta corriente) → proveedores en pesos y en dólares (saldo a pagar).
 - Honorarios médicos → honorarios pendientes por empresa.
 - Pagos pendientes y Gastos comunes → sólo para conceptos del corte anterior que no lleva otro módulo
   (gastos comunes del edificio, ACLISASA, honorarios de balances…).
@@ -23,8 +23,8 @@ from vitae.modulos import deuda_total as dtm
 
 TABLAS_FUENTE = {
     "deudas_impositivas_vmr": "Deudas Impositivas VMR", "deudas_impositivas_vm": "Deudas Impositivas VM",
-    "planes_pagos_prestamos": "Planes de pagos y préstamos", "cuenta_corriente_vmr": "Cuenta Corriente VMR",
-    "cuenta_corriente_vm": "Cuenta Corriente VM", "honorarios_medicos": "Honorarios médicos",
+    "planes_pagos_prestamos": "Planes de pagos y préstamos", "cuenta_corriente_vmr": "Proveedores VMR",
+    "cuenta_corriente_vm": "Proveedores VM", "honorarios_medicos": "Honorarios médicos",
     "pagos_pendientes_vitae": "Pagos pendientes Vitae", "gastos_comunes": "Gastos comunes",
 }
 CORTE_ANTERIOR = "Corte anterior"

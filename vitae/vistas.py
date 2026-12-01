@@ -227,6 +227,18 @@ def _auth_bool(value: Any) -> bool:
 # guardar se agrega la marca, así un «Facturación VMR» guardado después es el módulo nuevo.
 _MARCA_PRACTICAS = "v::practicas"
 _RENOMBRADOS = {"Facturación VMR": "Prácticas VMR", "Facturación VM": "Prácticas VM"}
+# «Cuenta Corriente VMR / VM» pasó a llamarse «Proveedores VMR / VM» (los nombres viejos no se reusan: siempre se
+# traducen, con o sin la marca).
+_RENOMBRADOS_SIEMPRE = {"Cuenta Corriente VMR": "Proveedores VMR", "Cuenta Corriente VM": "Proveedores VM"}
+
+
+def _renombrar(v: str, mapa: dict[str, str]) -> str:
+    for viejo, nuevo in mapa.items():
+        if v == f"mod::{viejo}":
+            return f"mod::{nuevo}"
+        if v.startswith(f"fn::{viejo}::"):
+            return f"fn::{nuevo}::" + v[len(f"fn::{viejo}::"):]
+    return v
 
 
 def _es_permiso(v: str) -> bool:
@@ -234,6 +246,7 @@ def _es_permiso(v: str) -> bool:
 
 
 def _migrar_permisos(valores: list[str]) -> list[str]:
+    valores = list(dict.fromkeys(_renombrar(v, _RENOMBRADOS_SIEMPRE) for v in valores))
     if _MARCA_PRACTICAS in valores or not any(_es_permiso(v) for v in valores):
         return [v for v in valores if v != _MARCA_PRACTICAS]
     out = []
@@ -398,7 +411,7 @@ def _auth_role_permissions(role: str) -> list[str]:
         return any(word in label for word in words)
 
     if role_norm == "finanzas":
-        words = ("caja", "banco", "factur", "deuda", "pago", "préstamo", "prestamo", "cuenta corriente", "honorario", "gasto", "vencimiento", "alquiler")
+        words = ("caja", "banco", "factur", "deuda", "pago", "préstamo", "prestamo", "cuenta corriente", "proveedores", "honorario", "gasto", "vencimiento", "alquiler")
         return ["dashboard_global"] + [p for p in all_perms if p.startswith("mod::") and matches(p, words)]
     if role_norm == "operaciones":
         words = ("agenda", "quir", "farmacia", "stock", "gine", "tarea", "convenio", "contrato")
@@ -437,6 +450,7 @@ def _usuarios_restringidos() -> dict[str, list[str]]:
             out[u.strip().lower()] = [m.strip() for m in mods.split("|") if m.strip()]
     if out and "practicas" not in crudo.lower() and "prácticas" not in crudo.lower():  # escrito antes del cambio de nombre
         out = {u: [_RENOMBRADOS.get(m, m) for m in ms] for u, ms in out.items()}
+    out = {u: [_RENOMBRADOS_SIEMPRE.get(m, m) for m in ms] for u, ms in out.items()}
     return out or USUARIOS_RESTRINGIDOS_POR_DEFECTO
 
 
@@ -468,9 +482,9 @@ _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formular
                         "inversiones_movimientos": "Inversiones", "crio_movimientos": "Criopreservación",
                         "crio_tarifas": "Criopreservación", "crio_mensajes": "Criopreservación",
                         "crio_protocolo": "Criopreservación",
-                        "cuenta_corriente_vmr_pagos": "Cuenta Corriente VMR",
+                        "cuenta_corriente_vmr_pagos": "Proveedores VMR",
                         "med_catalogo": "Medicamentos Fertilidad", "med_precios_historial": "Medicamentos Fertilidad",
-                        "cuenta_corriente_vm_pagos": "Cuenta Corriente VM",
+                        "cuenta_corriente_vm_pagos": "Proveedores VM",
                         "foja_hojas": "Foja Quirúrgica", "foja_profesionales": "Foja Quirúrgica",
                         "foja_historial": "Foja Quirúrgica",
                         "foja_archivos": "Foja Quirúrgica", "foja_archivos_datos": "Foja Quirúrgica",
@@ -2396,7 +2410,7 @@ def _dg_category(module_name: str, cfg: Dict[str, Any]) -> str:
         return "Excluir"  # Caja Administración: lo rendido ya está en Caja VMR
     if "convenio" in identity or "nomenclador" in identity:
         return "Convenios"
-    if "cuenta corriente" in identity:
+    if "cuenta corriente" in identity or "cuenta_corriente" in identity or "proveedores" in identity:
         return "Cuentas corrientes"
     if "deuda imposit" in identity:
         return "Impuestos"
@@ -21880,7 +21894,7 @@ def render_facturacion_pro(
             _vitae_render_error("No pude abrir Criopreservación.", exc, context="criopreservacion")
         return
 
-    # MEDICAMENTOS FERTILIDAD (VMR): stock por lote, ingresos (→ Cuenta Corriente VMR), entregas a pacientes
+    # MEDICAMENTOS FERTILIDAD (VMR): stock por lote, ingresos (→ Proveedores VMR), entregas a pacientes
     # (cobro → Caja Administración o Banco Macro VMR), préstamos y precios. paoa ve todo menos costos.
     if str(table).lower() == "med_movimientos":
         from vitae.core.config import LOGO_PATH
@@ -23310,10 +23324,10 @@ def render_cuenta_corriente_vmr_pro(df, table="cuenta_corriente_vmr"):
     import streamlit as st
 
     empresa = "VMR" if str(table).lower().endswith("_vmr") else "VM"
-    module_name = f"Cuenta Corriente {empresa}"
+    module_name = f"Proveedores {empresa}"
 
     if df is None or df.empty:
-        st.info(f"Todavía no hay registros cargados en Cuenta Corriente {empresa}.")
+        st.info(f"Todavía no hay registros cargados en Proveedores {empresa}.")
         return
 
     key = f"cc_{empresa.lower()}_hyper_pro"

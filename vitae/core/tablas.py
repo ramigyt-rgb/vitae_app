@@ -38,7 +38,7 @@ MODULES: Dict[str, Dict[str, Any]] = {
             ("observaciones", "textarea", False),
         ],
     },
-    "Cuenta Corriente VMR": {
+    "Proveedores VMR": {
         "table": "cuenta_corriente_vmr",
         "empresa": "VMR",
         "tipo": "cuenta_corriente",
@@ -246,7 +246,7 @@ MODULES: Dict[str, Dict[str, Any]] = {
             ("observaciones", "textarea", False),
         ],
     },
-    "Cuenta Corriente VM": {
+    "Proveedores VM": {
         "table": "cuenta_corriente_vm",
         "empresa": "VM",
         "tipo": "cuenta_corriente",
