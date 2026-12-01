@@ -35,11 +35,11 @@ DESTINATARIOS = [PARTICULAR, OBRA_SOCIAL]
 PENDIENTE, ACEPTADO, RECHAZADO, ANULADO, VENCIDO = "Pendiente", "Aceptado", "Rechazado", "Anulado", "Vencido"
 ESTADOS = [PENDIENTE, ACEPTADO, RECHAZADO, ANULADO]
 MEDICAMENTO = "Medicamento"
-VIGENCIA_DIAS = 30
+VIGENCIA_DIAS = 15
 ARS, USD = "ARS", "USD"
 MONEDAS = [USD, ARS]
 SIMBOLO = {ARS: "$", USD: "US$"}
-VIGENCIA = {ARS: 15, USD: 30}
+VIGENCIA = {ARS: 15, USD: 15}  # Ramiro (dic-2026): 15 días todos
 REDONDEO_PESOS = 100
 
 EMPRESAS: dict[str, dict[str, Any]] = {
@@ -297,30 +297,54 @@ def calcular(items: pd.DataFrame, destinatario: str) -> dict[str, Any]:
 
 def precio_de(fila: dict[str, Any] | pd.Series, destinatario: str, moneda: str = ARS,
               cotizacion: float | None = None, convenido: float | None = None) -> tuple[float, bool]:
-    """(precio, lleva IVA) de un renglón de la lista, en la moneda del presupuesto.
-    - Obra social **convenida** (``convenido`` = su valor vigente, en pesos con IVA incluido): ese valor.
-    - Obra social **no convenida** (o convenida sin valor para esa práctica): el valor «No convenidas» (US$ o $,
-      final), pasado a la moneda pedida; si no tiene, el de obra social viejo o el particular más IVA.
-    - Particular: el precio particular (US$ o $) pasado a la moneda pedida."""
-    part, os_, iva = numero(fila.get("precio_particular")), numero(fila.get("precio_obra_social")), _si(fila.get("lleva_iva"))
+    """(precio, lleva IVA) de un renglón de la lista (reglas de Ramiro, dic-2026). Los presupuestos van en pesos:
+    - Particular: su valor de referencia en US$ × dólar blue del día (IVA aparte, en el total).
+    - Obra social **no convenida** (o convenida sin valor para esa práctica): el valor «No convenidas» en US$ ×
+      dólar blue × 1,21 (el IVA va incluido, sin discriminar); si no tiene, el particular.
+    - Obra social **convenida** (``convenido`` = su valor vigente en $): ese valor, sin IVA aparte.
+    Los pesos que salen del dólar se redondean a $ 100 para arriba. Una fila vieja cargada en $ se toma en $."""
+    part, iva = numero(fila.get("precio_particular")), _si(fila.get("lleva_iva"))
     nc = numero(fila.get("precio_no_convenida"))
     mon = moneda_de(fila.get("moneda"))
     if destinatario == OBRA_SOCIAL:
         if convenido is not None and convenido > 0:
             return convertir(float(convenido), ARS, moneda, cotizacion), False
-        if nc > 0:
-            return convertir(nc, mon, moneda, cotizacion), False
-        if os_ > 0:
-            return convertir(os_, ARS, moneda, cotizacion), False
-        p = convertir(part, mon, moneda, cotizacion)
-        return (round(p * (1 + IVA), 2) if iva else p), False
-    return convertir(part, mon, moneda, cotizacion), iva
+        os_viejo = numero(fila.get("precio_obra_social"))
+        if mon != USD and not nc and os_viejo > 0:  # fila vieja en $: su precio de obra social, IVA incluido
+            return convertir(os_viejo, ARS, moneda, cotizacion), False
+        base = nc if nc > 0 else part
+        if not base:
+            return 0.0, False
+        if not nc and not iva:  # sin valor «No convenidas» y la práctica no lleva IVA: el particular tal cual
+            base = base / (1 + IVA)
+        if mon == USD:
+            if not cotizacion:
+                raise SinCotizacion("Falta la cotización del dólar.")
+            ars = a_pesos(base * (1 + IVA), cotizacion)
+        else:
+            ars = a_pesos(base * (1 + IVA), 1.0)
+        return convertir(ars, ARS, moneda, cotizacion), False
+    if mon == USD:
+        return (round(part, 2) if moneda == USD else convertir(part, USD, ARS, cotizacion)), iva
+    return convertir(part, ARS, moneda, cotizacion), iva
 
 
-def necesita_cotizacion(precios: pd.DataFrame | None, ids: list[str], destinatario: str, moneda: str) -> bool:
-    p = normalizar_precios(precios)
-    p = p[p["id"].isin(ids)]
-    return bool((p["moneda"] != moneda).any() or (destinatario == OBRA_SOCIAL and moneda == USD))
+def lleva_dolares(destinatario: str, convenida: bool) -> bool:
+    """Particular y obra social no convenida: total en $ y en US$ (con el blue del día). Convenida: sólo $."""
+    return destinatario == PARTICULAR or not convenida
+
+
+def en_pesos_hoy(fila: dict[str, Any] | pd.Series, cotizacion: float | None) -> tuple[float | None, float | None]:
+    """(particular $, no convenidas $) de una práctica con el dólar de hoy, para ver en la lista de precios."""
+    try:
+        part = precio_de(fila, PARTICULAR, ARS, cotizacion)[0] if numero(fila.get("precio_particular")) else None
+    except SinCotizacion:
+        part = None
+    try:
+        nc = precio_de(fila, OBRA_SOCIAL, ARS, cotizacion)[0] if numero(fila.get("precio_no_convenida")) else None
+    except SinCotizacion:
+        nc = None
+    return part, nc
 
 
 def renglones_de_lista(precios: pd.DataFrame | None, ids: list[str], destinatario: str, moneda: str = ARS,
@@ -577,7 +601,9 @@ def aplicar_precios(precios: pd.DataFrame | None, editado: pd.DataFrame, *, usua
                 "lleva_iva": "SI" if _si(r.get("Lleva IVA")) else "NO",
                 "activo": "SI" if (r.get("Activo") is None or _si(r.get("Activo"))) else "NO",
                 "actualizado_por": usuario, "actualizado_el": sello,
-                "moneda": moneda_de(r.get("Moneda")), "precio_no_convenida": f"{nc:.2f}" if nc else "",
+                # sin columna «Moneda» (lista de precios nueva): particular y no convenidas, siempre en US$
+                "moneda": moneda_de(r.get("Moneda")) if _txt(r.get("Moneda")) else USD,
+                "precio_no_convenida": f"{nc:.2f}" if nc else "",
                 "nombres_practicas": nombres}
         if p is not None and all(p[c] == fila[c] for c in ("categoria", "item", "precio_particular",
                                                            "precio_obra_social", "lleva_iva", "activo", "moneda",
@@ -677,20 +703,22 @@ def pdf(fila: dict[str, Any] | pd.Series, empresa: str, logo: Any = None) -> byt
     if cuenta["discrimina"]:
         tot += [["Subtotal", dinero(cuenta["subtotal"], mon)], [f"IVA {IVA * 100:g} %", dinero(cuenta["iva"], mon)]]
     tot.append(["Total", dinero(cuenta["total"], mon)])
+    n_tot = len(tot) - 1
+    dol = bool(cot) and (dest == PARTICULAR or mon == USD or numero(r.get("total_usd")) > 0)
+    if dol:  # particular y no convenida: también en dólares (obra social convenida: sólo pesos)
+        ars, usd = equivalente(cuenta["total"], mon, cot)
+        tot.append(["Total US$" if mon == ARS else "Total $", dinero(usd, USD) if mon == ARS else pesos(ars)])
     tt = Table(tot, colWidths=[ancho * 0.25, ancho * 0.2], hAlign="RIGHT")
     tt.setStyle(TableStyle([("FONTNAME", (0, 0), (-1, -1), "Helvetica"), ("FONTSIZE", (0, 0), (-1, -1), 10),
-                            ("ALIGN", (0, 0), (-1, -1), "RIGHT"), ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
-                            ("FONTSIZE", (0, -1), (-1, -1), 12.5), ("TEXTCOLOR", (0, -1), (-1, -1), colors.HexColor(bordo)),
-                            ("LINEABOVE", (0, -1), (-1, -1), 0.8, colors.HexColor(bordo)),
+                            ("ALIGN", (0, 0), (-1, -1), "RIGHT"), ("FONTNAME", (0, n_tot), (-1, -1), "Helvetica-Bold"),
+                            ("FONTSIZE", (0, n_tot), (-1, -1), 12.5), ("TEXTCOLOR", (0, n_tot), (-1, -1), colors.HexColor(bordo)),
+                            ("LINEABOVE", (0, n_tot), (-1, n_tot), 0.8, colors.HexColor(bordo)),
                             ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
     c += [Spacer(1, 6), KeepTogether([tt])]
-    if cot and (dest == PARTICULAR or mon == USD):  # obra social convenida: sólo pesos
-        ars, usd = equivalente(cuenta["total"], mon, cot)
-        otro = f"{pesos(ars)}" if mon == USD else f"{dinero(usd, USD)}"
+    if dol:
         cuando = _txt(r.get("cotizacion_el"))
         c += [Spacer(1, 4), Paragraph(
-            f"Equivalente: <b>{_e(otro)}</b> · Cotización dólar blue Salta (venta)"
-            f"{(' del ' + _e(cuando)) if cuando else ''}: US$ 1 = {_e(pesos(cot))}",
+            f"Dólar blue Salta (venta){(' del ' + _e(cuando)) if cuando else ''}: US$ 1 = {_e(pesos(cot))}",
             ParagraphStyle("eq", parent=E["s"], alignment=2))]
     if _txt(r.get("observaciones")):
         c += [Spacer(1, 12), Paragraph("<b>Observaciones</b>", E["n"]),

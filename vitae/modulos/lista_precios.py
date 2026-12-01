@@ -620,18 +620,40 @@ class Lista:
         return f"{p['item'].iloc[0]}" if len(p) else pid
 
     # -- tabla ancha -----------------------------------------------------------
-    def tabla(self, f: Any = None) -> pd.DataFrame:
-        """Una fila por práctica: Particular, No convenidas y una columna por obra social activa (vigente)."""
+    def tabla(self, f: Any = None, cotizacion: float | None = None) -> pd.DataFrame:
+        """Una fila por práctica: Particular (US$) y su $ al blue de hoy, No convenidas (US$, sin IVA) y su $ de hoy
+        (× 1,21, IVA incluido), y una columna en $ por obra social activa (vigente). Una fila vieja cargada en $ se
+        muestra pasada a US$ con la cotización (``_en_pesos`` la marca)."""
         from vitae.modulos import presupuestos as pr
 
         p = self.precios
+        viejo = (p["moneda"] != pr.USD).to_numpy()
+        cot = float(cotizacion or 0.0)
+
+        def usd(col: str) -> list[float | None]:
+            out: list[float | None] = []
+            for v, vj in zip(p[col].map(numero), viejo):
+                if not v:
+                    out.append(None)
+                elif vj:
+                    out.append(round(v / cot, 2) if cot else None)
+                else:
+                    out.append(round(v, 2))
+            return out
+
+        hoy = [pr.en_pesos_hoy(r, cot or None) for r in p.to_dict("records")]
         t = pd.DataFrame({"_id": p["id"].astype(str), "Categoría": p["categoria"].astype(str),
-                          "Ítem": p["item"].astype(str), "Moneda": p["moneda"].map(pr.SIMBOLO).astype(str),
-                          "Particular": p["precio_particular"].map(numero).astype(float),
-                          "No convenidas": p["precio_no_convenida"].map(numero).astype(float),
+                          "Ítem": p["item"].astype(str),
+                          "Particular": pd.Series(usd("precio_particular"), dtype=float),
+                          "Particular $": pd.Series([h[0] for h in hoy], dtype=float),
+                          "No convenidas": pd.Series(usd("precio_no_convenida"), dtype=float),
+                          "No convenidas $": pd.Series([h[1] for h in hoy], dtype=float),
                           "Lleva IVA": p["lleva_iva"].map(_si).astype(bool),
                           "Nombres en Prácticas": p["nombres_practicas"].astype(str),
-                          "Activo": p["activo"].map(_si).astype(bool)})
+                          "Activo": p["activo"].map(_si).astype(bool),
+                          "_en_pesos": pd.Series(viejo & ((p["precio_particular"].map(numero) > 0)
+                                                          | (p["precio_no_convenida"].map(numero) > 0)).to_numpy(),
+                                                 dtype=bool)})
         for o in obras_activas(self.obras).to_dict("records"):
             t[o["nombre"]] = [self.valor(pid, o["id"], f)[0] for pid in t["_id"]]
             t[o["nombre"]] = t[o["nombre"]].astype(float)
