@@ -6,6 +6,7 @@ from typing import Any, Callable
 
 import pandas as pd
 
+from vitae.modulos import cotizacion as cz
 from vitae.modulos import presupuestos as pr
 
 _COLOR_ESTADO = {pr.PENDIENTE: "🟡", pr.ACEPTADO: "🟢", pr.RECHAZADO: "🔴", pr.VENCIDO: "⚪", pr.ANULADO: "⚫"}
@@ -93,8 +94,8 @@ def _lista(st: Any, ctx: dict[str, Any], raw: pd.DataFrame | None, d: pd.DataFra
 
     r = pr.resumen(d, ctx["hoy"])
     tarjetas_kpi([
-        ("Pendientes", str(r["pendientes"]), pr.pesos(r["pendientes_total"]), "#C9A227"),
-        ("Aceptados del mes", str(r["aceptados_mes"]), pr.pesos(r["aceptados_mes_total"]), "#2F7D4F"),
+        ("Pendientes", str(r["pendientes"]), _por_moneda(r["pendientes_total"]), "#C9A227"),
+        ("Aceptados del mes", str(r["aceptados_mes"]), _por_moneda(r["aceptados_mes_total"]), "#2F7D4F"),
         ("Aceptación", f"{r['tasa']:.0f} %" if r["tasa"] is not None else "—", "de los respondidos", "#8C2853"),
         ("Vencidos sin respuesta", str(r["vencidos"]), "", "#8A7F85"),
     ])
@@ -117,11 +118,14 @@ def _lista(st: Any, ctx: dict[str, Any], raw: pd.DataFrame | None, d: pd.DataFra
         "Para": [p or o for p, o in zip(x["paciente"], x["obra_social"])],
         "Tipo": [f"{t} · {o}" if t == pr.OBRA_SOCIAL and o and p else t for t, o, p in
                  zip(x["destinatario"], x["obra_social"], x["paciente"])],
-        "Concepto": x["titulo"], "Total": x["_total"],
+        "Concepto": x["titulo"], "Moneda": x["_moneda"].map(pr.SIMBOLO),
+        "Total US$": x["_total_usd"].where(x["_total_usd"] > 0), "Total $": x["_total_ars"].where(x["_total_ars"] > 0),
+        "Cotización": x["_cotizacion"].where(x["_cotizacion"] > 0),
         "Estado": [f"{_COLOR_ESTADO.get(e, '')} {e}" for e in x["_estado"]],
         "Válido hasta": x["_vence"].dt.strftime("%d/%m/%Y")})
     ev = st.dataframe(vista, hide_index=True, use_container_width=True, on_select="rerun", selection_mode="single-row",
-                      key=f"{K}_tabla", column_config={"Total": st.column_config.NumberColumn("Total", format="localized")})
+                      key=f"{K}_tabla", column_config={c: st.column_config.NumberColumn(c, format="localized")
+                                                       for c in ("Total US$", "Total $", "Cotización")})
     sel = _seleccion(ev)
     ultimo = st.session_state.get(f"{K}_ultimo")
     if not sel and ultimo is not None and (x["id"] == ultimo).any():
@@ -129,6 +133,11 @@ def _lista(st: Any, ctx: dict[str, Any], raw: pd.DataFrame | None, d: pd.DataFra
     if not sel or sel[0] >= len(x):
         return
     _detalle(st, ctx, raw, x.iloc[sel[0]])
+
+
+def _por_moneda(t: dict[str, float]) -> str:
+    partes = [pr.dinero(t[m], m) for m in (pr.ARS, pr.USD) if t.get(m)]
+    return " + ".join(partes) if partes else pr.pesos(0)
 
 
 def _seleccion(ev: Any) -> list[int]:
@@ -144,17 +153,24 @@ def _seleccion(ev: Any) -> list[int]:
 def _detalle(st: Any, ctx: dict[str, Any], raw: pd.DataFrame | None, f: pd.Series) -> None:
     K = ctx["K"]
     cuenta = pr.calcular(pr.items_de(f["items"]), f["destinatario"])
+    mon = f["_moneda"]
     with st.container(border=True):
         quien = " · ".join(v for v in (f["paciente"], f["obra_social"]) if v)
         st.markdown(f"**{f['numero']}** · {quien} · {f['_estado']}" + (f" · {f['titulo']}" if f["titulo"] else ""))
         it = cuenta["items"]
+        sim = pr.SIMBOLO[mon]
         st.dataframe(pd.DataFrame({"Detalle": it["Detalle"], "Categoría": it["Categoría"], "Cant.": it["Cantidad"],
-                                   "Precio": it["Precio"], "Importe": it["Importe"]}),
+                                   f"Precio {sim}": it["Precio"], f"Importe {sim}": it["Importe"]}),
                      hide_index=True, use_container_width=True,
-                     column_config={c: st.column_config.NumberColumn(c, format="localized") for c in ("Precio", "Importe")})
-        tot = (f"Subtotal {pr.pesos(cuenta['subtotal'])} · IVA 21 % {pr.pesos(cuenta['iva'])} · "
+                     column_config={c: st.column_config.NumberColumn(c, format="localized")
+                                    for c in (f"Precio {sim}", f"Importe {sim}")})
+        tot = (f"Subtotal {pr.dinero(cuenta['subtotal'], mon)} · IVA 21 % {pr.dinero(cuenta['iva'], mon)} · "
                if cuenta["discrimina"] else "")
-        st.markdown(f"{tot}**Total {pr.pesos(cuenta['total'])}**")
+        st.markdown(f"{tot}**Total {pr.dinero(cuenta['total'], mon)}**")
+        if f["_cotizacion"] > 0:
+            otro = pr.dinero(f["_total_ars"], pr.ARS) if mon == pr.USD else pr.dinero(f["_total_usd"], pr.USD)
+            st.markdown(f"Equivale a **{otro}** · US$ 1 = {pr.pesos(f['_cotizacion'])}"
+                        + (f" ({f['cotizacion_el']})" if f["cotizacion_el"] else ""))
         if f["motivo_estado"]:
             st.caption(f"{f['estado']}: {f['motivo_estado']}")
         _boton_pdf(st, ctx, f, f["id"])
@@ -173,6 +189,8 @@ def _detalle(st: Any, ctx: dict[str, Any], raw: pd.DataFrame | None, f: pd.Serie
         if b[3].button("Duplicar", key=f"{K}_dup_{f['id']}", icon=":material/content_copy:", use_container_width=True):
             datos, items = pr.duplicar(raw, f["id"])
             datos["fecha"] = ctx["hoy"]
+            for k in ("cotizacion", "cotizacion_el"):  # el nuevo toma la cotización de hoy
+                datos.pop(k, None)
             _abrir_borrador(st, ctx, datos, items)
         if activo:
             with st.expander("Anular o volver a pendiente"):
@@ -201,9 +219,43 @@ def _abrir_borrador(st: Any, ctx: dict[str, Any], datos: dict[str, Any], items: 
     K = ctx["K"]
     _nueva_apertura(st, K)
     st.session_state[f"{K}_borrador"] = {"id": id_, "datos": datos, "items": pr.limpiar_items(items),
-                                         "destinatario": datos.get("destinatario", pr.PARTICULAR)}
+                                         "destinatario": datos.get("destinatario", pr.PARTICULAR),
+                                         "moneda": datos.get("moneda") or _moneda_inicial(datos)}
     st.session_state[f"{K}_ir"] = "Editar" if id_ else "Nuevo"
     st.rerun()
+
+
+def _moneda_inicial(datos: dict[str, Any]) -> str:
+    return pr.ARS if datos.get("destinatario") == pr.OBRA_SOCIAL else pr.USD
+
+
+def _cotizacion(st: Any, ctx: dict[str, Any]) -> dict[str, Any]:
+    """Dólar blue Salta (venta) de ahora; aviso si está vieja o no se pudo leer; un administrador la carga a mano."""
+    K = ctx["K"]
+    try:
+        c = cz.actual(ctx["leer"], ctx["guardar"])
+    except Exception:
+        c = {"venta": None, "texto": "", "desactualizada": False, "error": "No se pudo leer la cotización."}
+    c1, c2 = st.columns([4, 1])
+    if c["venta"]:
+        c1.markdown(f"Dólar blue Salta (venta): **{pr.pesos(c['venta'])}**"
+                    + (f" · {c['el']:%d/%m %H:%M}" if c.get("el") else "")
+                    + (" · cargada a mano" if c.get("origen") == cz.MANO else ""))
+        if c["desactualizada"] or c.get("error"):
+            c1.warning("Cotización desactualizada" + (f" desde {c['el']:%d/%m %H:%M}" if c.get("el") else "") + ".")
+    else:
+        c1.error("No hay cotización del dólar.")
+    if ctx["es_admin"]:
+        with c2.popover("A mano", icon=":material/edit:", use_container_width=True):
+            v = st.number_input("Venta ($ por US$)", min_value=0.0, step=5.0, value=float(c["venta"] or 0.0),
+                                key=f"{K}_cot_mano", format="%.2f")
+            if st.button("Guardar cotización", key=f"{K}_cot_ok", type="primary"):
+                err = cz.cargar_a_mano(ctx["leer"], ctx["guardar"], v, usuario=ctx["usuario"])
+                if err:
+                    st.error(err)
+                else:
+                    st.rerun()
+    return c
 
 
 def _nueva_apertura(st: Any, K: str) -> None:
@@ -215,15 +267,29 @@ def _nueva_apertura(st: Any, K: str) -> None:
 def _armar(st: Any, ctx: dict[str, Any], raw: pd.DataFrame | None) -> None:
     K, cfg, hoy = ctx["K"], ctx["cfg"], ctx["hoy"]
     b = st.session_state.get(f"{K}_borrador") or {"id": "", "datos": {}, "items": pr.items_vacios(),
-                                                   "destinatario": pr.PARTICULAR}
+                                                   "destinatario": pr.PARTICULAR, "moneda": pr.USD}
+    b_moneda = b.get("moneda") or _moneda_inicial({"destinatario": b["destinatario"]})
     v = st.session_state.get(f"{K}_bv", 0)  # cambia al agregar renglones: tabla nueva con lo agregado
     ap = st.session_state.get(f"{K}_ap", 0)  # cambia al abrir otro presupuesto: campos nuevos
     dat = b["datos"]
     if b["id"]:
         num = pr.normalizar(raw).set_index("id")["numero"].get(b["id"], "")
         st.markdown(f"**Editando {num}**")
-    dest = st.segmented_control("Para", pr.DESTINATARIOS, default=dat.get("destinatario", pr.PARTICULAR),
+    cot_hoy = _cotizacion(st, ctx)
+    # la cotización queda fija desde que se emite: al editar se usa la guardada
+    cot = float(dat.get("cotizacion") or 0) if b["id"] and dat.get("cotizacion") else (cot_hoy["venta"] or 0.0)
+    cot_el = (dat.get("cotizacion_el") if b["id"] and dat.get("cotizacion") else
+              (f"{cot_hoy['el']:%d/%m/%Y %H:%M}" if cot_hoy.get("el") else ""))
+    d1, d2 = st.columns([1.4, 1])
+    dest = d1.segmented_control("Para", pr.DESTINATARIOS, default=dat.get("destinatario", pr.PARTICULAR),
                                 key=f"{K}_dest_{ap}", label_visibility="collapsed") or pr.PARTICULAR
+    if dest == pr.PARTICULAR:
+        nombres_m = {pr.USD: "Dólares", pr.ARS: "Pesos"}
+        moneda = d2.segmented_control("Moneda", pr.MONEDAS, default=b_moneda if b_moneda in pr.MONEDAS else pr.USD,
+                                      format_func=nombres_m.get, key=f"{K}_mon_{ap}",
+                                      label_visibility="collapsed") or pr.USD
+    else:
+        moneda = pr.ARS
     c1, c2, c3 = st.columns([1.6, 1, 1.4])
     paciente = c1.text_input("Paciente", value=dat.get("paciente", ""), key=f"{K}_pac_{ap}", placeholder="APELLIDO NOMBRE")
     dni = c2.text_input("DNI", value=dat.get("dni", ""), key=f"{K}_dni_{ap}")
@@ -232,62 +298,89 @@ def _armar(st: Any, ctx: dict[str, Any], raw: pd.DataFrame | None) -> None:
     titulo = c4.text_input("Concepto", value=dat.get("titulo", ""), key=f"{K}_tit_{ap}",
                            placeholder="FIV con ICSI…" if ctx["empresa"] == "VMR" else "Histeroscopía quirúrgica…")
     fecha_ = c5.date_input("Fecha", value=dat.get("fecha") or hoy, format="DD/MM/YYYY", key=f"{K}_fec_{ap}")
+    vig_ini = int(dat.get("vigencia_dias") or 0) if dat.get("moneda", b_moneda) == moneda else 0
     vig = c6.number_input("Válido (días)", min_value=1, max_value=365, step=1,
-                          value=int(dat.get("vigencia_dias") or pr.VIGENCIA_DIAS), key=f"{K}_vig_{ap}")
+                          value=vig_ini or pr.VIGENCIA[moneda], key=f"{K}_vig_{ap}_{moneda}")
     datos = {"destinatario": dest, "paciente": paciente, "dni": dni, "obra_social": obra, "titulo": titulo,
-             "fecha": fecha_, "vigencia_dias": vig, "observaciones": dat.get("observaciones", "")}
+             "fecha": fecha_, "vigencia_dias": vig, "observaciones": dat.get("observaciones", ""),
+             "moneda": moneda, "cotizacion": cot, "cotizacion_el": cot_el}
 
     precios = pr.normalizar_precios(_leer(ctx["leer"], cfg["precios"]))
     precios = precios[precios["activo"].map(pr._si)]
     a1, a2 = st.columns([3, 1])
-    etiquetas = {r["id"]: f"{r['categoria'] or 'Otro'} · {r['item']} · {pr.pesos(pr.precio_de(r, dest)[0])}"
-                 for r in precios.to_dict("records")}
+    def _precio_txt(r: dict[str, Any]) -> str:
+        try:
+            return pr.dinero(pr.precio_de(r, dest, moneda, cot or None)[0], moneda)
+        except pr.SinCotizacion:
+            return f"{pr.dinero(pr.numero(r['precio_particular']), r['moneda'])} (sin cotización)"
+
+    etiquetas = {r["id"]: f"{r['categoria'] or 'Otro'} · {r['item']} · {_precio_txt(r)}" for r in precios.to_dict("records")}
     elegidos = a1.multiselect("Agregar de la lista de precios", list(etiquetas), format_func=etiquetas.get,
                               key=f"{K}_lp_{v}", placeholder="Agregar de la lista de precios", label_visibility="collapsed")
     agregar = pr.items_vacios()
     if a2.button("Agregar", key=f"{K}_lp_ok_{v}", icon=":material/add:", use_container_width=True, disabled=not elegidos):
-        agregar = pr.renglones_de_lista(precios, elegidos, dest)
+        try:
+            agregar = pr.renglones_de_lista(precios, elegidos, dest, moneda, cot or None)
+        except pr.SinCotizacion:
+            st.error("Falta la cotización del dólar para pasar esos precios.")
     if cfg["medicamentos"]:
         from vitae.modulos import medicamentos as md
 
         cat = md.normalizar_catalogo(_leer(ctx["leer"], md.TABLA_CATALOGO))
         cat = cat[(cat["activo"].str.upper() != "NO") & (cat["precio_venta"].map(md.numero) > 0)]
-        et_m = {r["id"]: f"{r['nombre']} · {pr.pesos(md.numero(r['precio_venta']))}" for r in cat.to_dict("records")}
+        et_m = {r["id"]: f"{r['nombre']} · {pr.pesos(md.numero(r['precio_venta']))}"
+                + (f" · {pr.dinero(pr.a_dolares(md.numero(r['precio_venta']), cot), pr.USD)}" if moneda == pr.USD and cot
+                   else "") for r in cat.to_dict("records")}
         m1, m2 = st.columns([3, 1])
         meds = m1.multiselect("Agregar medicamentos", sorted(et_m, key=lambda i: et_m[i]), format_func=et_m.get,
                               key=f"{K}_md_{v}", placeholder="Agregar medicamentos (precio de venta)",
                               label_visibility="collapsed")
         if m2.button("Agregar", key=f"{K}_md_ok_{v}", icon=":material/vaccines:", use_container_width=True,
                      disabled=not meds):
-            agregar = pd.concat([agregar, pr.renglones_medicamentos(cat, meds)], ignore_index=True)
+            try:
+                agregar = pd.concat([agregar, pr.renglones_medicamentos(cat, meds, moneda, cot or None)],
+                                    ignore_index=True)
+            except pr.SinCotizacion:
+                st.error("Falta la cotización del dólar para pasar esos precios.")
 
     cc = st.column_config
     columnas = {"Categoría": cc.SelectboxColumn("Categoría", options=cfg["categorias"]),
                 "Detalle": cc.TextColumn("Detalle", required=True),
                 "Cantidad": cc.NumberColumn("Cant.", min_value=0.0, step=1.0, format="%g"),
-                "Precio": cc.NumberColumn("Precio" + (" (sin IVA)" if dest == pr.PARTICULAR else ""), min_value=0.0,
-                                          step=1000.0, format="localized"),
+                "Precio": cc.NumberColumn(f"Precio {pr.SIMBOLO[moneda]}" + (" (sin IVA)" if dest == pr.PARTICULAR else ""),
+                                          min_value=0.0, step=1000.0 if moneda == pr.ARS else 10.0, format="localized"),
                 "IVA": cc.CheckboxColumn("Lleva IVA")}
     base = b["items"]
     ed = st.data_editor(base, key=f"{K}_it_{v}", num_rows="dynamic", hide_index=True, use_container_width=True,
                         column_config=columnas,
                         column_order=["Categoría", "Detalle", "Cantidad", "Precio"] + (["IVA"] if dest == pr.PARTICULAR else []))
     actual = pr.limpiar_items(ed)
-    if len(agregar) or dest != b["destinatario"]:
-        nuevo = pr.con_destinatario(actual, b["destinatario"], dest, precios)
+    if len(agregar) or dest != b["destinatario"] or moneda != b_moneda:
+        try:
+            nuevo = pr.con_moneda(actual, b_moneda, moneda, b["destinatario"], precios, cot or None)
+            nuevo = pr.con_destinatario(nuevo, b["destinatario"], dest, precios, moneda, cot or None)
+        except pr.SinCotizacion:
+            st.error("Falta la cotización del dólar para pasar los precios a la otra moneda.")
+            return
         nuevo = pd.concat([nuevo, agregar], ignore_index=True) if len(agregar) else nuevo
         st.session_state[f"{K}_borrador"] = {"id": b["id"], "datos": dat, "items": pr.limpiar_items(nuevo),
-                                             "destinatario": dest}
+                                             "destinatario": dest, "moneda": moneda}
         st.session_state[f"{K}_bv"] = v + 1
         st.rerun()
     obs = st.text_area("Observaciones", value=dat.get("observaciones", ""), key=f"{K}_obs_{ap}", height=80)
     datos["observaciones"] = obs
     cuenta = pr.calcular(actual, dest)
+    eq = ""
+    if dest == pr.PARTICULAR and cot:
+        ars, usd = pr.equivalente(cuenta["total"], moneda, cot)
+        eq = f" · equivale a {pr.dinero(ars, pr.ARS) if moneda == pr.USD else pr.dinero(usd, pr.USD)}"
     if cuenta["discrimina"]:
-        st.markdown(f"Subtotal {pr.pesos(cuenta['subtotal'])} · IVA 21 % {pr.pesos(cuenta['iva'])} · "
-                    f"**Total {pr.pesos(cuenta['total'])}**")
+        st.markdown(f"Subtotal {pr.dinero(cuenta['subtotal'], moneda)} · IVA 21 % {pr.dinero(cuenta['iva'], moneda)} · "
+                    f"**Total {pr.dinero(cuenta['total'], moneda)}**{eq}")
     else:
-        st.markdown(f"**Total {pr.pesos(cuenta['total'])}**")
+        st.markdown(f"**Total {pr.dinero(cuenta['total'], moneda)}**{eq}")
+    if b["id"] and dat.get("cotizacion") and cot_hoy.get("venta") and abs(cot_hoy["venta"] - cot) > 0.005:
+        st.caption(f"Cotización del presupuesto: US$ 1 = {pr.pesos(cot)} ({cot_el}).")
     g1, g2 = st.columns([3, 1])
     if g1.button("Guardar presupuesto", key=f"{K}_guardar_{v}", type="primary", icon=":material/save:",
                  use_container_width=True):
@@ -319,8 +412,11 @@ def _precios(st: Any, ctx: dict[str, Any]) -> None:
     raw = _leer(ctx["leer"], cfg["precios"])
     t = pr.tabla_precios(raw)
     cc = st.column_config
-    dinero = {c: cc.NumberColumn(c, min_value=0.0, step=1000.0, format="localized")
-              for c in ("Particular (sin IVA)", "Obra social (IVA incluido)")}
+    dinero = {"Particular (sin IVA)": cc.NumberColumn("Particular (sin IVA)", min_value=0.0, step=10.0,
+                                                      format="localized"),
+              "Obra social (IVA incluido)": cc.NumberColumn("Obra social $ (IVA incluido)", min_value=0.0, step=1000.0,
+                                                            format="localized"),
+              "Moneda": cc.SelectboxColumn("Moneda", options=["US$", "$"], default="US$", required=True)}
     if not ctx["es_admin"]:
         vista = t[t["Activo"]].drop(columns=["_id", "Activo"])
         if vista.empty:
@@ -330,7 +426,7 @@ def _precios(st: Any, ctx: dict[str, Any]) -> None:
         return
     v = st.session_state.get(f"{K}_pv", 0)
     ed = st.data_editor(t, key=f"{K}_precios_{v}", num_rows="dynamic", hide_index=True, use_container_width=True,
-                        column_order=["Categoría", "Ítem", "Particular (sin IVA)", "Obra social (IVA incluido)",
+                        column_order=["Categoría", "Ítem", "Moneda", "Particular (sin IVA)", "Obra social (IVA incluido)",
                                       "Lleva IVA", "Activo"],
                         column_config={"Categoría": cc.SelectboxColumn("Categoría", options=cfg["categorias"]),
                                        "Ítem": cc.TextColumn("Ítem", required=True), **dinero,
