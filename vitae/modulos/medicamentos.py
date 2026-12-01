@@ -812,13 +812,24 @@ def tabla_sobrantes(d: pd.DataFrame, cat: pd.DataFrame, notas: pd.DataFrame | No
     nombre_cat = dict(zip(normalizar_catalogo(cat)["id"], normalizar_catalogo(cat)["nombre"]))
     obs = {_clave_sob(r["med_id"], r["lote"], r["vencimiento"]): r["observacion"]
            for _, r in normalizar_sobrantes(notas).iterrows()}
-    return pd.DataFrame({
+    t = pd.DataFrame({
         "_k": [f"S{i}" for i in range(len(y))], "med_id": y["med_id"].astype(str),
         "Medicamento": [nombre_cat.get(m) or n for m, n in zip(y["med_id"], y["medicamento"])],
         "Cantidad": y["cantidad"].astype(float), "Lote": y["lote"].astype(str),
         "Vence": y["venc_ts"].map(_venc_txt), "Observación": [obs.get(_clave_sob(m, l_, v), "") for m, l_, v in
                                                               zip(y["med_id"], y["lote"], y["vencimiento"])],
         "vencimiento": y["vencimiento"].astype(str), "Sistema": y["cantidad"].astype(float)})
+    return columnas_texto(t, ("_k", "med_id", "Medicamento", "Lote", "Vence", "Observación", "vencimiento"))
+
+
+def columnas_texto(t: pd.DataFrame, cols: Any) -> pd.DataFrame:
+    """Columnas de texto siempre como texto. Sin renglones, pandas las arma como números y la tabla editable de
+    Streamlit no deja escribir texto en una columna numérica: la sección daba error y no mostraba nada."""
+    t = t.copy()
+    for c in cols:
+        if c in t.columns:
+            t[c] = t[c].astype(object).where(t[c].notna(), "").astype(str)
+    return t
 
 
 def aplicar_sobrantes(original: pd.DataFrame, editado: pd.DataFrame, cat: pd.DataFrame, mov: pd.DataFrame | None,

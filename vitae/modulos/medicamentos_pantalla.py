@@ -496,6 +496,7 @@ def _control(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame, m
     orig = pd.DataFrame({"_k": [f"L{i}" for i in range(len(y))], "med_id": y["med_id"], "Medicamento": y["medicamento"],
                          "Lote": y["lote"], "vencimiento": y["vencimiento"], "Vence": y["venc_ts"].map(md._venc_txt),
                          "Sistema": y["cantidad"], "Contado": y["cantidad"]})
+    orig = md.columnas_texto(orig, ("_k", "med_id", "Medicamento", "Lote", "vencimiento", "Vence"))
     cc = st.column_config
     ed = st.data_editor(orig, hide_index=True, use_container_width=True, num_rows="dynamic", key=f"{K}_co_ed_{grupo}",
                         column_order=["Medicamento", "Lote", "Vence", "Sistema", "Contado"], disabled=["Sistema"],
