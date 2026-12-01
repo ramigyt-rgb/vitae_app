@@ -272,6 +272,63 @@ def cambiar_precios(cat: pd.DataFrame, hist: pd.DataFrame | None, cambios: dict[
     return x, h.fillna("").astype(str), n
 
 
+COLS_TABLA_PRECIOS = {"Costo 30 días": "costo_30", "Costo 60 días": "costo_60", "Costo 90 días": "costo_90",
+                      "%": "porcentaje", "Precio de venta": "precio_venta", "Farmacia": "precio_farmacia",
+                      "Kairos": "precio_kairos"}
+
+
+def editar_lista_precios(cat: pd.DataFrame, hist: pd.DataFrame | None, mov: pd.DataFrame | None,
+                         editado: pd.DataFrame, mostrados: list[str], *, usuario: str
+                         ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, int], str]:
+    """La tabla de precios editada entera: nombre, proveedor y precios de cada medicamento; renglones nuevos = alta en
+    el catálogo; renglones borrados (de los ``mostrados``) = se sacan del catálogo, o se desactivan si tienen
+    movimientos (para no perder el historial del stock). → (catálogo, historial, cuántos, error)."""
+    x = normalizar_catalogo(cat)
+    ids_ed = [_txt(i) for i in editado.get("_id", pd.Series(dtype=object))]
+    nombres = [re.sub(r"\s+", " ", _txt(n)).strip().upper() for n in editado.get("Medicamento", [])]
+    usados = [n for n in nombres if n]
+    if len(set(usados)) != len(usados):
+        return x, hist if isinstance(hist, pd.DataFrame) else pd.DataFrame(columns=COLS_PRECIOS), {}, \
+            "Hay dos medicamentos con el mismo nombre."
+    otros = set(x.loc[~x["id"].isin(mostrados), "nombre"].str.upper())  # los inactivos no se muestran
+    repetidos = [n for n in usados if n in otros]
+    if repetidos:
+        return x, hist if isinstance(hist, pd.DataFrame) else pd.DataFrame(columns=COLS_PRECIOS), {}, \
+            f"«{repetidos[0]}» ya está en el catálogo (desactivado)."
+    cuenta = {"nombres": 0, "precios": 0, "nuevos": 0, "borrados": 0, "desactivados": 0}
+    cambios: dict[str, dict[str, Any]] = {}
+    for r, mid, nom in zip(editado.to_dict("records"), ids_ed, nombres):
+        if not nom:
+            continue
+        precios = {campo: r.get(col) for col, campo in COLS_TABLA_PRECIOS.items() if col in r}
+        precios = {k: (0 if v is None or (isinstance(v, float) and pd.isna(v)) else v) for k, v in precios.items()}
+        prov = _txt(r.get("Proveedor"))
+        if mid and mid in set(x["id"]):
+            i = x.index[x["id"] == mid][0]
+            if x.at[i, "nombre"] != nom or x.at[i, "proveedor"] != prov:
+                cuenta["nombres"] += 1
+            x.at[i, "nombre"], x.at[i, "proveedor"] = nom, prov
+            cambios[mid] = precios
+        else:
+            x, nid = alta_catalogo(x, nom, proveedor=prov, **{k: (f"{numero(v):.2f}" if numero(v) else "")
+                                                               for k, v in precios.items()})
+            if any(numero(v) for v in precios.values()):
+                x.loc[x["id"] == nid, "fecha_precio"] = date.today().isoformat()
+            cuenta["nuevos"] += 1
+    x, h, n = cambiar_precios(x, hist, cambios, usuario=usuario)
+    cuenta["precios"] = n
+    m = normalizar_mov(mov)
+    con_mov = set(m["med_id"])
+    for mid in set(mostrados) - set(i for i in ids_ed if i):
+        if mid in con_mov:
+            x.loc[x["id"] == mid, "activo"] = "NO"
+            cuenta["desactivados"] += 1
+        else:
+            x = x[x["id"] != mid]
+            cuenta["borrados"] += 1
+    return x.reset_index(drop=True), h, cuenta, ""
+
+
 def unir_medicamentos(cat: pd.DataFrame, mov: pd.DataFrame | None, queda: str, sale: str) -> tuple[pd.DataFrame, pd.DataFrame, str]:
     """Dos nombres que son el mismo medicamento: los movimientos pasan a ``queda`` y ``sale`` se borra."""
     x = normalizar_catalogo(cat)

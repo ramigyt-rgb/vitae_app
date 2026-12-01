@@ -37,6 +37,15 @@ def _num_cfg(st: Any, cols: list[str]) -> dict[str, Any]:
     return {c: st.column_config.NumberColumn(c, format="localized") for c in cols}
 
 
+def _negrita_precio(t: pd.DataFrame, col: str = "Precio de venta") -> Any:
+    """El precio de venta en negrita (y con formato de pesos)."""
+    try:
+        return t.style.set_properties(subset=[col], **{"font-weight": "bold"}).format(
+            {col: lambda v: "" if v is None or pd.isna(v) else md.pesos(float(v), 0)})
+    except Exception:
+        return t
+
+
 def _excel(hojas: dict[str, pd.DataFrame]) -> bytes:
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as w:
@@ -126,12 +135,12 @@ def _stock(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame, s: 
         uc = ctx["controles"].get(grupo)
         st.markdown(f"**{grupo}** · {y['Vigentes'].sum():g} unidades vigentes"
                     + (f" · último control {uc:%d/%m/%Y}" if uc is not None and pd.notna(uc) else ""))
-        st.dataframe(pd.DataFrame({
+        tabla = pd.DataFrame({
             "Medicamento": y["Medicamento"], "Precio de venta": y["med_id"].map(lambda i: venta.get(i) or None),
             "Cantidad": y["Cantidad"], "Vence": y["Vence"].map(md._venc_txt),
             "Lotes": y["Lotes"], "Mínimo": y["Mínimo"].map(lambda v: f"{v:g}" if v else ""),
-            "Estado": y["Estado"].map(lambda e: _ICONO.get(e, e)), "Observación": y["Observación"]}),
-            hide_index=True, use_container_width=True, column_config=_num_cfg(st, ["Precio de venta"]))
+            "Estado": y["Estado"].map(lambda e: _ICONO.get(e, e)), "Observación": y["Observación"]})
+        st.dataframe(_negrita_precio(tabla), hide_index=True, use_container_width=True)
     b1, b2 = st.columns(2)
     b1.download_button("PDF de stock para los médicos", data=md.pdf_stock(s, hoy=hoy, logo=ctx.get("logo")),
                        file_name=f"stock_medicamentos_{hoy:%Y-%m-%d}.pdf", mime="application/pdf",
@@ -436,32 +445,44 @@ def _precios(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame) -
                      hide_index=True, use_container_width=True,
                      column_config=_num_cfg(st, ["Costo en la lista", "Último ingreso", "Variación %"]))
     num = {k: c[k].map(md.numero) for k in md._PRECIOS}
-    t = pd.DataFrame({"id": c["id"], "Medicamento": c["nombre"], "Precio de venta": num["precio_venta"],
-                      "Proveedor": c["proveedor"],
+    t = pd.DataFrame({"_id": c["id"].astype(str), "Medicamento": c["nombre"].astype(str),
+                      "Precio de venta": num["precio_venta"], "Proveedor": c["proveedor"].astype(str),
                       "Costo 30 días": num["costo_30"], "Costo 60 días": num["costo_60"], "Costo 90 días": num["costo_90"],
                       "%": num["porcentaje"], "Sugerido": [md.precio_sugerido(r) for r in c.to_dict("records")],
                       "Margen %": [md.margen(r) for r in c.to_dict("records")],
                       "Farmacia": num["precio_farmacia"], "Kairos": num["precio_kairos"],
-                      "Actualizado": c["fecha_precio"].map(_f)}).set_index("id")
-    ed = st.data_editor(t, use_container_width=True, key=f"{K}_pr_ed", height=min(80 + 36 * len(t), 640),
-                        disabled=["Medicamento", "Proveedor", "Sugerido", "Margen %", "Actualizado"],
-                        column_config=_num_cfg(st, ["Costo 30 días", "Costo 60 días", "Costo 90 días", "%", "Sugerido",
-                                                    "Precio de venta", "Margen %", "Farmacia", "Kairos"]))
-    mapa = {"Costo 30 días": "costo_30", "Costo 60 días": "costo_60", "Costo 90 días": "costo_90", "%": "porcentaje",
-            "Precio de venta": "precio_venta", "Farmacia": "precio_farmacia", "Kairos": "precio_kairos"}
+                      "Actualizado": c["fecha_precio"].map(_f).astype(str)})
+    v = st.session_state.get(f"{K}_pr_v", 0)
+    ed = st.data_editor(t, use_container_width=True, hide_index=True, num_rows="dynamic", key=f"{K}_pr_ed_{v}",
+                        height=min(80 + 36 * (len(t) + 1), 640),
+                        column_order=[x for x in t.columns if x != "_id"],
+                        disabled=["Sugerido", "Margen %", "Actualizado"],
+                        column_config={**_num_cfg(st, ["Costo 30 días", "Costo 60 días", "Costo 90 días", "%", "Sugerido",
+                                                       "Precio de venta", "Margen %", "Farmacia", "Kairos"]),
+                                       "Medicamento": st.column_config.TextColumn("Medicamento", required=True),
+                                       "Proveedor": st.column_config.TextColumn("Proveedor")})
     b1, b2 = st.columns(2)
-    if b1.button("Guardar precios", type="primary", icon=":material/save:", key=f"{K}_pr_ok"):
-        cambios = {i: {mapa[k]: (0 if pd.isna(v) else v) for k, v in ed.loc[i, list(mapa)].items()} for i in ed.index}
-        c2, h2, n = md.cambiar_precios(cat, ctx["leer"](md.TABLA_PRECIOS), cambios, usuario=ctx["usuario"])
-        if n:
-            _guardar(st, ctx, {md.TABLA_CATALOGO: c2, md.TABLA_PRECIOS: h2}, f"{n} precio(s) actualizados.")
+    if b1.button("Guardar precios", type="primary", icon=":material/save:", key=f"{K}_pr_ok_{v}"):
+        c2, h2, n, err = md.editar_lista_precios(cat, ctx["leer"](md.TABLA_PRECIOS), d, ed, list(t["_id"]),
+                                                 usuario=ctx["usuario"])
+        if err:
+            st.error(err)
+        elif any(n.values()):
+            st.session_state[f"{K}_pr_v"] = v + 1
+            partes = [f"{n['precios']} precio(s)" if n["precios"] else "", f"{n['nombres']} nombre(s)" if n["nombres"] else "",
+                      f"{n['nuevos']} nuevo(s)" if n["nuevos"] else "", f"{n['borrados']} borrado(s)" if n["borrados"] else "",
+                      f"{n['desactivados']} desactivado(s) (tenían movimientos)" if n["desactivados"] else ""]
+            _guardar(st, ctx, {md.TABLA_CATALOGO: c2, md.TABLA_PRECIOS: h2},
+                     "Lista guardada: " + ", ".join(p_ for p_ in partes if p_) + ".")
         else:
             st.info("No hay cambios.")
+    t = t.set_index("_id")
     distintos = t[(t["Sugerido"] > 0) & (t["Sugerido"] != t["Precio de venta"])]
     if len(distintos) and b2.button(f"Usar el precio sugerido en {len(distintos)}", icon=":material/auto_fix_high:",
                                     key=f"{K}_pr_sug"):
         c2, h2, n = md.cambiar_precios(cat, ctx["leer"](md.TABLA_PRECIOS),
                                        {i: {"precio_venta": v} for i, v in distintos["Sugerido"].items()}, usuario=ctx["usuario"])
+        st.session_state[f"{K}_pr_v"] = v + 1
         _guardar(st, ctx, {md.TABLA_CATALOGO: c2, md.TABLA_PRECIOS: h2}, f"{n} precio(s) de venta actualizados.")
     _pdf_precios(st, ctx, cat)
     h = ctx["leer"](md.TABLA_PRECIOS)
