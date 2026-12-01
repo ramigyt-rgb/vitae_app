@@ -404,6 +404,18 @@ def _responsable(datos: dict[str, Any], usuario: str) -> str:
     return quien or f"Luz (pedido de {usuario or 'rchar'})"
 
 
+def _guardar(accion: dict[str, Any], leer: Callable[[str], pd.DataFrame], guardar: Callable[[str, pd.DataFrame], Any],
+             tabla: str, df: pd.DataFrame) -> None:
+    """Como guarda la pantalla de Farmacia: los lotes acompañan el stock y el cambio queda en el historial."""
+    from vitae.modulos import farmacia_guardado as fg
+
+    quien = f"Luz ({accion.get('usuario') or 'rchar'})"
+    if tabla == TABLA_STOCK:
+        fg.guardar_stock(df, leer=leer, escribir=guardar, usuario=quien)
+    else:
+        fg.guardar_movimientos(df, leer=leer, escribir=guardar, usuario=quien)
+
+
 def ejecutar_movimiento(accion: dict[str, Any], leer: Callable[[str], pd.DataFrame],
                         guardar: Callable[[str, pd.DataFrame], Any]) -> str:
     d = accion["datos"]
@@ -440,8 +452,8 @@ def ejecutar_movimiento(accion: dict[str, Any], leer: Callable[[str], pd.DataFra
                 "procedimiento": d.get("procedimiento", ""), "responsable": _responsable(d, accion.get("usuario", "")),
                 "motivo": d["motivo"] or "Cargado por Luz", "observaciones": ""})
     movs = _agregar_movs(leer(TABLA_MOVIMIENTOS), [mov])
-    guardar(TABLA_STOCK, _de_vuelta(x, original))
-    guardar(TABLA_MOVIMIENTOS, movs)
+    _guardar(accion, leer, guardar, TABLA_STOCK, _de_vuelta(x, original))
+    _guardar(accion, leer, guardar, TABLA_MOVIMIENTOS, movs)
     texto = f"Listo ✅ {tp} de {_cant(cant)} · {_txt(x.at[i, 'articulo'])}: {SECTORES[sec]} quedó en {_cant(max(despues, 0.0))}"
     if destino:
         texto += f" y {destino} en {_cant(d1)}"
@@ -490,9 +502,9 @@ def ejecutar_articulo(accion: dict[str, Any], leer: Callable[[str], pd.DataFrame
                           "stock_nuevo": float(v), "lote": _txt(x.at[i, f"lote_{s}"]),
                           "vencimiento": _txt(x.at[i, f"vencimiento_{s}"]), "responsable": quien,
                           "motivo": "Stock inicial" if d.get("nuevo") else "Ajuste por conteo (Luz)"}))
-    guardar(TABLA_STOCK, _de_vuelta(x, original))
+    _guardar(accion, leer, guardar, TABLA_STOCK, _de_vuelta(x, original))
     if movs:
-        guardar(TABLA_MOVIMIENTOS, _agregar_movs(leer(TABLA_MOVIMIENTOS), movs))
+        _guardar(accion, leer, guardar, TABLA_MOVIMIENTOS, _agregar_movs(leer(TABLA_MOVIMIENTOS), movs))
     return (f"Listo ✅ Di de alta «{d['articulo']}» en Farmacia." if d.get("nuevo")
             else f"Listo ✅ Actualicé «{_txt(x.at[i, 'articulo'])}» en Farmacia.")
 
