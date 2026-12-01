@@ -50,7 +50,7 @@ CONTACTO, NOTA = "Aviso a la paciente", "Nota"
 CONTROL, DOCUMENTO, PROTOCOLO = "Control de tanque", "Documento", "Protocolo"
 ESTA, NO_ESTA = "Está", "No está"
 USOS = [DESCONGELAMIENTO, DESCARTE, DONACION, TRASLADO]
-FORMAS = ["Efectivo", "Transferencia", "Obra social", "Sin cargo", "Otro"]
+FORMAS = ["Efectivo", "Mercado Pago", "Transferencia", "Obra social", "Sin cargo", "Otro"]
 MEDIOS = ["WhatsApp", "Mail", "Llamada", "En persona", "Otro"]
 MONEDAS = ["ARS", "USD"]
 ACTIVO, ANULADO = "Activo", "Anulado"
@@ -61,7 +61,7 @@ COLUMNAS = ["id", "tipo", "fecha_crio", "paciente", "pareja", "dni", "medico", "
             "tanque", "canister", "goblet", "pajuelas", "dia", "calidad", "pgt_resultado", "ref"]
 COL_MOV = ["id", "registro_id", "fecha", "tipo", "forma", "meses", "importe", "moneda", "cotizacion", "desde", "hasta",
            "cantidad", "medio", "detalle", "caja_id", "numero_recibo", "estado", "usuario", "creado_el",
-           "anulado_por", "anulado_el", "motivo_anulacion", "resultado", "proximo", "ref"]
+           "anulado_por", "anulado_el", "motivo_anulacion", "resultado", "proximo", "ref", "caja_destino"]
 COL_TARIFAS = ["desde", "valor_anual", "usuario", "creado_el"]
 COL_MENSAJES = ["etapa", "texto", "usuario", "creado_el"]
 COL_PROTOCOLO = ["orden", "paso", "dias", "detalle", "usuario", "creado_el"]
@@ -921,7 +921,7 @@ def registrar_pago(raw: pd.DataFrame | None, mov: pd.DataFrame | None, caja: pd.
         out["error"] = "Poné cuántos meses cubre."
         return out
     imp = abs(numero(importe))
-    if forma in ("Efectivo", "Transferencia") and imp <= 0:
+    if forma in ("Efectivo", "Mercado Pago", "Transferencia") and imp <= 0:
         out["error"] = "Poné el importe."
         return out
     if moneda == "USD" and imp > 0 and numero(cotizacion) <= 0:
@@ -2562,7 +2562,8 @@ def _cobrar(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
     desde = f["_hasta"] if pd.notna(f["_hasta"]) else f["_fecha_crio"]
     if meses and pd.notna(desde):
         st.caption(f"Cubre {meses:g} meses: del {desde:%d/%m/%Y} al {_mas_meses(desde, meses):%d/%m/%Y}"
-                   + (" · entra en Caja Administración con su recibo" if forma == "Efectivo" else ""))
+                   + (" · entra en Caja Administración con su recibo" if forma == "Efectivo" else "")
+                   + (" · llega a Caja VMR para aceptarlo" if forma in ("Mercado Pago", "Transferencia") else ""))
     detalle = st.text_input("Detalle (opcional)", key=f"{k}_det")
     if st.button("Registrar", type="primary", key=f"{k}_ok", icon=":material/payments:"):
         leer = ctx["leer"]
@@ -2576,6 +2577,8 @@ def _cobrar(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
             st.error(res["error"])
             return
         ok = "Pago registrado." + (f" Recibo N° {ca.nro(res['recibo'])} en Caja Administración." if res["recibo"] else "")
+        if forma in ("Mercado Pago", "Transferencia", "Otro") and importe > 0:
+            ok += " Quedó como solicitud en Caja VMR."
         if res["recibo"]:
             st.session_state["cr_recibo"] = res["id"]
         _guardar(st, ctx, [(ca.TABLA, res["caja"]), (ca.TABLA_HISTORIAL, res["caja_hist"]), (TABLA_MOV, res["mov"])], ok)
@@ -2808,8 +2811,13 @@ def _historia(st: Any, f: pd.Series, mv: pd.DataFrame, ctx: dict[str, Any]) -> N
                 if res["error"]:
                     st.error(res["error"])
                 else:
+                    previo = normalizar_mov(ctx["raw_mov"])
+                    dest = previo.loc[previo["id"] == mid, "caja_destino"]
+                    dest = _txt(dest.iloc[0]) if len(dest) else ""
+                    ok = "Movimiento anulado." + (f" Ya había entrado en {dest}: corregilo también ahí."
+                                                  if dest and dest != "Descartada" else "")
                     _guardar(st, ctx, [(ca.TABLA, res["caja"]), (ca.TABLA_HISTORIAL, res["caja_hist"]),
-                                       (TABLA_MOV, res["mov"])], "Movimiento anulado.")
+                                       (TABLA_MOV, res["mov"])], ok)
 
 
 def _nueva(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
