@@ -22305,6 +22305,8 @@ def render_facturacion_pro(
 
                 ),
 
+                usuario=str((_auth_current_user() or {}).get("usuario") or ""),
+
             )
 
             return

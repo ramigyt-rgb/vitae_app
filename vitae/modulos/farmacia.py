@@ -3,6 +3,7 @@ def render_farmacia_pro(
     df_movimientos=None,
     guardar_stock_callback=None,
     guardar_movimientos_callback=None,
+    usuario="",
 ):
     """
     Gestión profesional de Farmacia VITAE.
@@ -645,6 +646,10 @@ def render_farmacia_pro(
     # Una sección por vez (antes eran pestañas: se cargaban las tres juntas).
     _secciones_farmacia = ["Resumen", "Stock Quirófano", "Stock Farmacia", "Provisión por paciente",
                            "Catálogo", "Historial"]
+    from vitae.modulos import farmacia_recuento as _recuento
+
+    if _recuento.puede(usuario):  # recuento de stock: sólo rchar
+        _secciones_farmacia.insert(3, "Recuento")
     if stock.empty:
         # Sin artículos, lo primero es cargar el catálogo.
         _secciones_farmacia = ["Catálogo"] + [x for x in _secciones_farmacia if x != "Catálogo"]
@@ -1947,6 +1952,9 @@ def render_farmacia_pro(
 
     if seccion == "Provisión por paciente":
         render_provision_paciente()
+
+    if seccion == "Recuento":
+        _recuento.render(st, stock=stock, movs=movimientos, usuario=usuario, guardar=guardar_cambios)
 
     # =====================================================
     # CATÁLOGO COMPARTIDO
