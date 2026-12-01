@@ -20,7 +20,7 @@ def datos(almacen: Any, profesional: str) -> pd.DataFrame:
     leer = getattr(almacen, "_leer", None)
     if leer is None:
         return hn.preparar(None).iloc[0:0]
-    tabla, _ = hn.sincronizar(leer(hn.TABLA_PRACTICAS), leer(hn.TABLA))
+    tabla, _ = hn.sincronizar(leer(hn.TABLA_PRACTICAS), leer(hn.TABLA), hn._leer_med(leer))
     return hn.del_profesional(hn.preparar(tabla), profesional)
 
 

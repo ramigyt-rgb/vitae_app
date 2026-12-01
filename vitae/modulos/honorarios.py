@@ -15,6 +15,12 @@ médico. Reglas:
   histórico («Planilla anterior»), lo demás sale.
 - ``estado``: «A liquidar» / «Pendiente» / «Pago parcial» / «Pagado». ``importe`` = honorario (así lo leen el
   Panel y Deuda total, que no cuentan lo «A liquidar»).
+- **OSDE: el 20 % es sobre lo facturado SIN la medicación** (Ramiro, 1/12/2026; OSDE es la única obra social a la
+  que se le da medicación, y va incluida en el módulo facturado). Todas las prácticas OSDE salvo crio (la TE no lleva
+  valor: va en la aspiración). Medicación = el **costo** de lo entregado a esa paciente por OSDE en Medicamentos
+  Fertilidad, vinculado a su **próxima práctica OSDE dentro de los 60 días**. Prácticas hasta el 1/12/2026 sin
+  medicación cargada (antes no se registraba): **35 % estimado**. Se puede corregir a mano (``medicacion_manual``).
+  Lo pagado entero no se recalcula; lo pendiente y lo pagado en parte, sí.
 """
 from __future__ import annotations
 
@@ -36,8 +42,17 @@ ORIGEN_ANTERIOR = "Planilla anterior"
 A_LIQUIDAR, PENDIENTE, PARCIAL, PAGADO = "A liquidar", "Pendiente", "Pago parcial", "Pagado"
 COLUMNAS = ["id", "practica_ref", "fecha", "empresa", "medico", "paciente", "obra_social", "procedimiento",
             "numero_factura", "facturado", "porcentaje", "importe", "moneda", "estado_practica", "cobro_vmr",
-            "estado", "pagado", "fecha_pago", "liquidacion", "observaciones", "origen"]
+            "estado", "pagado", "fecha_pago", "liquidacion", "observaciones", "origen", "medicacion",
+            "medicacion_origen", "medicacion_detalle", "medicacion_manual", "base"]
+# Medicación OSDE (se descuenta antes del 20 %)
+OBRA_CON_MEDICACION = "OSDE"
+MED_ESTIMADA = 35.0  # % de lo facturado, para lo de antes de registrar la medicación
+CORTE_MEDICACION = pd.Timestamp("2026-12-01")  # hasta acá (inclusive), sin medicación cargada → 35 %
+DIAS_MEDICACION = 60
+MED_REAL, MED_ESTIMADO, MED_MANUAL, MED_SIN = "Medicamentos Fertilidad", "Estimado 35 %", "A mano", "Sin medicación cargada"
 _PAGO = ("pagado", "fecha_pago", "liquidacion", "observaciones")
+_ARRASTRE = _PAGO + ("estado", "id", "importe", "porcentaje", "medicacion", "medicacion_origen", "medicacion_detalle",
+                     "medicacion_manual", "base")
 _TITULOS = {"DR", "DRA", "DOCTOR", "DOCTORA", "LIC", "LICENCIADA", "LICENCIADO"}
 
 
@@ -133,7 +148,71 @@ def _estado(importe: float, pagado: float, cobrado_vmr: bool) -> str:
     return PARCIAL if pagado > 0 else PENDIENTE
 
 
-def sincronizar(raw_practicas: pd.DataFrame | None, raw_hon: pd.DataFrame | None) -> tuple[pd.DataFrame, bool]:
+def _clave_paciente(v: Any) -> str:
+    return " ".join(sorted(w for w in _norm(_txt(v).split("/")[0]).replace(",", " ").split() if len(w) > 1))
+
+
+def lleva_medicacion(obra_social: Any, procedimiento: Any) -> bool:
+    """OSDE, cualquier práctica salvo crio."""
+    p = _norm(procedimiento)
+    return OBRA_CON_MEDICACION in _norm(obra_social).split() and not any(w in p for w in ("CRIO", "MANTENIM"))
+
+
+def entregas_osde(raw_med: pd.DataFrame | None) -> pd.DataFrame:
+    """Lo entregado por OSDE en Medicamentos Fertilidad, una fila por entrega: fecha, paciente, costo y detalle."""
+    cols = ["entrega_id", "fecha", "paciente", "clave", "costo", "detalle"]
+    if not isinstance(raw_med, pd.DataFrame) or raw_med.empty:
+        return pd.DataFrame(columns=cols)
+    from vitae.modulos import medicamentos as md
+
+    d = md.preparar(raw_med)
+    x = d[(d["tipo"] == md.ENTREGA) & d["_activo"] & ~d["_historico"] & (d["modalidad"] == md.OSDE)]
+    if x.empty:
+        return pd.DataFrame(columns=cols)
+    filas = []
+    for eid, g in x.groupby("entrega_id", sort=False):
+        q = -g["_cant"]
+        det = ", ".join(f"{n} x{c:g}" for n, c in (g.assign(_q=q).groupby("medicamento")["_q"].sum()).items())
+        filas.append({"entrega_id": eid or f"E{g.index[0]}", "fecha": pd.to_datetime(g["_fecha"].iloc[0]).normalize(),
+                      "paciente": _txt(g["paciente"].iloc[0]), "clave": _clave_paciente(g["paciente"].iloc[0]),
+                      "costo": round(float((q * g["_costo"]).sum()), 2), "detalle": det})
+    return pd.DataFrame(filas, columns=cols).sort_values("fecha").reset_index(drop=True)
+
+
+def vincular_medicacion(filas: list[dict[str, Any]], entregas: pd.DataFrame) -> tuple[dict[str, list[dict]], list[dict]]:
+    """Cada entrega OSDE → la próxima práctica OSDE de la paciente (misma fecha o después, hasta 60 días).
+    → ({practica_ref: [entregas]}, entregas sin práctica)."""
+    cand = [(pd.to_datetime(f["fecha"], errors="coerce"), _clave_paciente(f["paciente"]), f["practica_ref"])
+            for f in filas if lleva_medicacion(f["obra_social"], f["procedimiento"]) and f["moneda"] == "ARS"]
+    cand = sorted([c for c in cand if pd.notna(c[0]) and c[1]])
+    por_ref: dict[str, list[dict]] = {}
+    sueltas = []
+    for e in entregas.to_dict("records"):
+        ok = [c for c in cand if c[1] == e["clave"] and e["fecha"] <= c[0] <= e["fecha"] + pd.Timedelta(days=DIAS_MEDICACION)]
+        if ok:
+            por_ref.setdefault(ok[0][2], []).append(e)
+        else:
+            sueltas.append(e)
+    return por_ref, sueltas
+
+
+def _medicacion(f: dict[str, Any], fact: float, vinc: list[dict] | None, manual: str) -> tuple[float, str, str]:
+    """(medicación a descontar, de dónde sale, detalle)."""
+    if not lleva_medicacion(f["obra_social"], f["procedimiento"]) or f["moneda"] != "ARS":
+        return 0.0, "", ""
+    if _txt(manual):
+        return round(min(_num(manual), fact), 2), MED_MANUAL, ""
+    if vinc:
+        det = " · ".join(f"{e['fecha']:%d/%m/%Y}: {e['detalle']}" for e in vinc)
+        return round(min(sum(e["costo"] for e in vinc), fact), 2), MED_REAL, det
+    fe = pd.to_datetime(f["fecha"], errors="coerce")
+    if pd.notna(fe) and fe <= CORTE_MEDICACION:
+        return round(fact * MED_ESTIMADA / 100, 2), MED_ESTIMADO, f"{MED_ESTIMADA:g} % de lo facturado"
+    return 0.0, MED_SIN, ""
+
+
+def sincronizar(raw_practicas: pd.DataFrame | None, raw_hon: pd.DataFrame | None,
+                raw_med: pd.DataFrame | None = None) -> tuple[pd.DataFrame, bool]:
     """La planilla de honorarios armada desde Prácticas VMR, respetando lo pagado. → (tabla, cambió)."""
     viejo = normalizar(raw_hon)
     p = practicas(raw_practicas)
@@ -161,7 +240,7 @@ def sincronizar(raw_practicas: pd.DataFrame | None, raw_hon: pd.DataFrame | None
     datos_pago: list[dict[str, str] | None] = []
     for _, n in nuevo.iterrows():
         k = por_ref.get(n["practica_ref"])
-        datos_pago.append(None if k is None else {c: viejo.at[k, c] for c in _PAGO + ("estado", "id", "importe")})
+        datos_pago.append(None if k is None else {c: viejo.at[k, c] for c in _ARRASTRE})
         if k is not None:
             usados.add(k)
     libres = [k for k in viejo.index if k not in usados and viejo.at[k, "origen"] != ORIGEN_ANTERIOR]
@@ -175,7 +254,8 @@ def sincronizar(raw_practicas: pd.DataFrame | None, raw_hon: pd.DataFrame | None
         if cand:
             k = cand[0]
             usados.add(k)
-            datos_pago[i] = {c: viejo.at[k, c] for c in _PAGO + ("estado", "id", "importe")}
+            datos_pago[i] = {c: viejo.at[k, c] for c in _ARRASTRE}
+    vinc, _ = vincular_medicacion(filas, entregas_osde(raw_med))
     salida = []
     for i, (_, n) in enumerate(nuevo.iterrows()):
         fila = {c: n.get(c, "") for c in COLUMNAS}
@@ -183,6 +263,20 @@ def sincronizar(raw_practicas: pd.DataFrame | None, raw_hon: pd.DataFrame | None
         fila["id"] = dp.get("id") or "HM-" + n["practica_ref"][3:]
         for c in _PAGO:
             fila[c] = dp.get(c, "")
+        fila["medicacion_manual"] = dp.get("medicacion_manual", "")
+        fact = _num(fila["facturado"])
+        pagado_antes, imp_antes = _num(dp.get("pagado")), _num(dp.get("importe"))
+        pagado_entero = bool(dp) and ((imp_antes > 0 and pagado_antes >= imp_antes - 0.005) or (
+            not _txt(dp.get("pagado")) and _norm(dp.get("estado")) in {"PAGADO", "ABONADO", "CANCELADO", "SI"}))
+        if pagado_entero:  # lo pagado entero conserva la medicación con que se pagó (antes: ninguna)
+            origen, det = _txt(dp.get("medicacion_origen")), _txt(dp.get("medicacion_detalle"))
+            med = _num(dp.get("medicacion")) if origen else 0.0
+        else:
+            med, origen, det = _medicacion(fila, fact, vinc.get(n["practica_ref"]), fila["medicacion_manual"])
+        base = round(max(fact - med, 0.0), 2)
+        fila.update({"medicacion": _f2(med) if origen else "", "medicacion_origen": origen,
+                     "medicacion_detalle": det, "base": _f2(base) if origen else "",
+                     "importe": _f2(round(base * PORCENTAJE / 100, 2))})
         imp = _num(fila["importe"])
         pagado = _num(fila["pagado"])
         # en la planilla anterior «Pagado» sin monto = pagado entero
@@ -221,10 +315,35 @@ def _iguales(a: pd.DataFrame, b: pd.DataFrame) -> bool:
     return ka.equals(kb)
 
 
+def _leer_med(leer: Callable[[str], pd.DataFrame]) -> pd.DataFrame | None:
+    try:
+        from vitae.modulos import medicamentos as md
+
+        x = leer(md.TABLA)
+        return x if isinstance(x, pd.DataFrame) else None
+    except Exception:
+        return None
+
+
+def poner_medicacion(raw: pd.DataFrame | None, cambios: dict[str, Any]) -> tuple[pd.DataFrame, int]:
+    """Medicación a mano por honorario (``None`` / vacío = vuelve al cálculo). La próxima sincronización recalcula."""
+    x = normalizar(raw)
+    n = 0
+    for id_, v in cambios.items():
+        m = x.index[x["id"] == id_]
+        if not len(m):
+            continue
+        nuevo = "" if v is None or (isinstance(v, float) and pd.isna(v)) or _txt(v) == "" else _f2(max(_num(v), 0.0))
+        if x.at[m[0], "medicacion_manual"] != nuevo:
+            x.at[m[0], "medicacion_manual"] = nuevo
+            n += 1
+    return x, n
+
+
 def sincronizar_planilla(leer: Callable[[str], pd.DataFrame], guardar: Callable[[str, pd.DataFrame], Any]
                          ) -> pd.DataFrame:
     """Arma la planilla desde Prácticas VMR y la guarda sólo si cambió."""
-    nuevo, cambio = sincronizar(leer(TABLA_PRACTICAS), leer(TABLA))
+    nuevo, cambio = sincronizar(leer(TABLA_PRACTICAS), leer(TABLA), _leer_med(leer))
     if cambio:
         guardar(TABLA, nuevo)
     return nuevo
@@ -239,8 +358,9 @@ def preparar(raw: pd.DataFrame | None) -> pd.DataFrame:
 
     x["_fecha"] = leer_fechas_ar(x["fecha"])
     x["_fecha_pago"] = leer_fechas_ar(x["fecha_pago"])
-    for c in ("facturado", "importe", "pagado"):
+    for c in ("facturado", "importe", "pagado", "medicacion"):
         x[f"_{c}"] = x[c].map(_num).astype(float)
+    x["_base"] = x["base"].map(_num).where(x["base"] != "", x["_facturado"]).astype(float)
     x["_moneda"] = x["moneda"].where(x["moneda"] != "", "ARS")
     x["_a_liquidar"] = (x["estado"] == A_LIQUIDAR).astype(bool)
     x["_devengado"] = x["_importe"].where(~x["_a_liquidar"], 0.0)
@@ -312,7 +432,10 @@ def excel_liquidacion(x: pd.DataFrame, medico: str) -> bytes:
     with pd.ExcelWriter(buf, engine="openpyxl") as w:
         pd.DataFrame({"Fecha": d["_fecha"].dt.strftime("%d/%m/%Y"), "Paciente": d["paciente"],
                       "Obra social": d["obra_social"], "Procedimiento": d["procedimiento"], "N° factura": d["numero_factura"],
-                      "Moneda": d["_moneda"], "Facturado": d["_facturado"], "%": d["porcentaje"], "Honorario": d["_importe"],
+                      "Moneda": d["_moneda"], "Facturado": d["_facturado"],
+                      "Medicación (costo)": d["_medicacion"].where(d["medicacion_origen"] != "", None),
+                      "Medicación: de dónde": d["medicacion_origen"], "Medicación: detalle": d["medicacion_detalle"],
+                      "Base (facturado − medicación)": d["_base"], "%": d["porcentaje"], "Honorario": d["_importe"],
                       "VMR cobró": d["cobro_vmr"], "Estado": d["estado"], "Pagado": d["_pagado"],
                       "Fecha de pago": d["_fecha_pago"].dt.strftime("%d/%m/%Y"), "Liquidación": d["liquidacion"]}
                      ).to_excel(w, sheet_name=re.sub(r"[^A-Za-z0-9 ]", "", medico)[:30] or "Liquidación", index=False)
@@ -343,7 +466,8 @@ def detalle(x: pd.DataFrame) -> pd.DataFrame:
     d = x.sort_values("_fecha", ascending=False)
     return pd.DataFrame({"Fecha": d["_fecha"].dt.strftime("%d/%m/%Y"), "Médico": d["medico"], "Paciente": d["paciente"],
                          "Obra social": d["obra_social"], "Procedimiento": d["procedimiento"], "N° factura": d["numero_factura"],
-                         "Facturado": d["_facturado"], "Honorario": d["_importe"], "Moneda": d["_moneda"],
+                         "Facturado": d["_facturado"], "Medicación": d["_medicacion"], "Base": d["_base"],
+                         "Honorario": d["_importe"], "Moneda": d["_moneda"],
                          "VMR cobró": d["cobro_vmr"].map({"SI": "Sí", "NO": "No"}).fillna(""), "Estado": d["estado"],
                          "Pagado": d["_pagado"], "Fecha de pago": d["_fecha_pago"].dt.strftime("%d/%m/%Y")})
 
@@ -367,12 +491,13 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
     _tarjetas(st, [("A pagar a los médicos", _pesos(k["saldo"]), f"{k['medicos_saldo']} médicos · VMR ya cobró"),
                    ("A liquidar cuando VMR cobre", _pesos(k["a_liquidar"]), "todavía no se les debe", "#C7798F"),
                    ("Pagado", _pesos(k["pagado"]), "", "#6E9C3A"),
-                   (f"Honorarios ({PORCENTAJE:g} % de lo facturado)", _pesos(k["devengado"] + k["a_liquidar"]),
-                    f"sobre {_pesos(k['facturado'])} facturado")])
+                   (f"Honorarios ({PORCENTAJE:g} %)", _pesos(k["devengado"] + k["a_liquidar"]),
+                    f"sobre {_pesos(k['facturado'])} facturado"
+                    + (f" − {_pesos(float(x['_medicacion'].sum()))} de medicación OSDE" if x["_medicacion"].sum() else ""))])
     if k["saldo_usd"] or k["a_liquidar_usd"]:
         st.caption(f"En dólares: a pagar US$ {k['saldo_usd']:,.2f} · a liquidar US$ {k['a_liquidar_usd']:,.2f}"
                    .replace(",", "X").replace(".", ",").replace("X", "."))
-    secciones = ["A pagar por médico", "Liquidar", "A liquidar cuando VMR cobre", "Detalle"]
+    secciones = ["A pagar por médico", "Liquidar", "A liquidar cuando VMR cobre", "Medicación OSDE", "Detalle"]
     sec = st.segmented_control("Sección", secciones, default=secciones[0], key="hon_seccion",
                                label_visibility="collapsed") or secciones[0]
     nom = nombre_medico(x)
@@ -392,11 +517,13 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
         else:
             v = pd.DataFrame({"id": deb["id"], "Pagar": True, "Fecha": deb["_fecha"].dt.strftime("%d/%m/%Y"),
                               "Paciente": deb["paciente"], "Procedimiento": deb["procedimiento"],
-                              "Facturado": deb["_facturado"], "Honorario": deb["_saldo"], "Moneda": deb["_moneda"]})
+                              "Facturado": deb["_facturado"], "Medicación": deb["_medicacion"],
+                              "Honorario": deb["_saldo"], "Moneda": deb["_moneda"]})
             ed = st.data_editor(v, hide_index=True, use_container_width=True, key=f"hon_liq_ed_{clave}",
                                 column_order=[c for c in v.columns if c != "id"],
                                 disabled=[c for c in v.columns if c != "Pagar"],
                                 column_config={"Facturado": st.column_config.NumberColumn("Facturado", format="localized"),
+                                               "Medicación": st.column_config.NumberColumn("Medicación", format="localized"),
                                                "Honorario": st.column_config.NumberColumn("Honorario", format="localized")})
             sel = ed[ed["Pagar"].fillna(False).astype(bool)]
             total = float(sel.loc[sel["Moneda"] == "ARS", "Honorario"].sum())
@@ -427,11 +554,68 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
         if a.empty:
             st.success("No hay honorarios esperando que VMR cobre.")
         else:
-            _tabla(st, detalle(a), ["Facturado", "Honorario", "Pagado"])
+            _tabla(st, detalle(a), ["Facturado", "Medicación", "Base", "Honorario", "Pagado"])
+    elif sec == "Medicación OSDE":
+        _medicacion_osde(st, x, leer, guardar)
     else:
         c1, c2 = st.columns(2)
         quien = c1.selectbox("Médico", ["Todos"] + sorted(nom.values()), key="hon_det_medico")
         estado = c2.selectbox("Estado", ["Todos", PENDIENTE, PARCIAL, A_LIQUIDAR, PAGADO], key="hon_det_estado")
         d = x if quien == "Todos" else x[x["medico"].map(medico_clave) == medico_clave(quien)]
         d = d if estado == "Todos" else d[d["estado"] == estado]
-        _tabla(st, detalle(d), ["Facturado", "Honorario", "Pagado"])
+        _tabla(st, detalle(d), ["Facturado", "Medicación", "Base", "Honorario", "Pagado"])
+
+
+def _medicacion_osde(st: Any, x: pd.DataFrame, leer: Callable[[str], pd.DataFrame],
+                     guardar: Callable[[str, pd.DataFrame], Any]) -> None:
+    """Lo descontado por medicación en cada práctica OSDE (sin pagar): de dónde sale y corrección a mano."""
+    o = x[(x["medicacion_origen"] != "") & (x["estado"] != PAGADO)].sort_values("_fecha", ascending=False)
+    if o.empty:
+        st.info("No hay prácticas OSDE pendientes de pago.")
+    else:
+        t = pd.DataFrame({"id": o["id"], "Fecha": o["_fecha"].dt.strftime("%d/%m/%Y"), "Médico": o["medico"],
+                          "Paciente": o["paciente"], "Procedimiento": o["procedimiento"], "Facturado": o["_facturado"],
+                          "Medicación": o["_medicacion"], "De dónde": o["medicacion_origen"],
+                          "Detalle": o["medicacion_detalle"], "Honorario": o["_importe"]})
+        v = st.session_state.get("hon_med_v", 0)
+        cc = st.column_config
+        ed = st.data_editor(t, hide_index=True, use_container_width=True, key=f"hon_med_ed_{v}",
+                            column_order=[c for c in t.columns if c != "id"],
+                            disabled=[c for c in t.columns if c != "Medicación"],
+                            column_config={"Facturado": cc.NumberColumn("Facturado", format="localized"),
+                                           "Medicación": cc.NumberColumn("Medicación (costo)", min_value=0.0,
+                                                                         format="localized",
+                                                                         help="Borrala para volver al cálculo."),
+                                           "Honorario": cc.NumberColumn("Honorario", format="localized")})
+        antes = dict(zip(t["id"], t["Medicación"]))
+        cambios = {}
+        for i, nv in zip(ed["id"], ed["Medicación"]):
+            if nv is None or (isinstance(nv, float) and pd.isna(nv)):
+                cambios[i] = None
+            elif abs(float(nv) - float(antes.get(i, 0.0))) > 0.004:
+                cambios[i] = float(nv)
+        cambios = {i: v_ for i, v_ in cambios.items()
+                   if v_ is not None or x.set_index("id").at[i, "medicacion_manual"] != ""}
+        if st.button(f"Guardar ({len(cambios)})", type="primary", disabled=not cambios, key=f"hon_med_ok_{v}",
+                     icon=":material/save:"):
+            nuevo, n = poner_medicacion(leer(TABLA), cambios)
+            nuevo, _ = sincronizar(leer(TABLA_PRACTICAS), nuevo, _leer_med(leer))
+            guardar(TABLA, nuevo)
+            st.session_state["hon_med_v"] = v + 1
+            st.session_state["hon_aviso"] = f"Medicación corregida en {n} práctica(s)."
+            st.rerun()
+    try:
+        p = practicas(leer(TABLA_PRACTICAS))
+        filas = [{"practica_ref": _ref(r["_medico"], r["_paciente"], r["_procedimiento"], r["_fecha_practica"],
+                                       r["_obra_social"]),
+                  "fecha": r["_fecha_practica"], "paciente": r["_paciente"], "obra_social": r["_obra_social"],
+                  "procedimiento": r["_procedimiento"], "moneda": "ARS"} for _, r in p.iterrows()]
+        _, sueltas = vincular_medicacion(filas, entregas_osde(_leer_med(leer)))
+    except Exception:
+        sueltas = []
+    if sueltas:
+        st.markdown(f"##### Medicación OSDE todavía sin práctica ({len(sueltas)})")
+        _tabla(st, pd.DataFrame({"Fecha": [f"{e['fecha']:%d/%m/%Y}" for e in sueltas],
+                                 "Paciente": [e["paciente"] for e in sueltas],
+                                 "Medicación": [e["detalle"] for e in sueltas],
+                                 "Costo": [e["costo"] for e in sueltas]}), ["Costo"])
