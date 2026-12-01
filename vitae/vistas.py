@@ -484,6 +484,7 @@ _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formular
                         "crio_protocolo": "Criopreservación",
                         "cuenta_corriente_vmr_pagos": "Proveedores VMR",
                         "med_catalogo": "Medicamentos Fertilidad", "med_precios_historial": "Medicamentos Fertilidad",
+                        "med_sobrantes_notas": "Medicamentos Fertilidad",
                         "cuenta_corriente_vm_pagos": "Proveedores VM",
                         "foja_hojas": "Foja Quirúrgica", "foja_profesionales": "Foja Quirúrgica",
                         "foja_historial": "Foja Quirúrgica",

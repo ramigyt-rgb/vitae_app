@@ -23,7 +23,7 @@ MAX_FILAS = 100            # una sola acción no toca más de esto
 _PROHIBIDAS = {"usuarios_vitae", "vitae_accesos", "luz_memoria", "luz_chat", "ia_conocimiento", "pacientes", "pacientes_accesos",
                "mamografia", "fm_facturas", "fm_pagos", "fm_profesionales", "fm_arca", "fm_adjuntos", "fm_adjuntos_datos", "fm_receptores",
                "criopreservacion", "crio_movimientos", "crio_tarifas", "crio_mensajes", "crio_protocolo",
-               "med_movimientos", "med_catalogo", "med_precios_historial",
+               "med_movimientos", "med_catalogo", "med_precios_historial", "med_sobrantes_notas",
                "foja_quirurgica", "foja_hojas", "foja_profesionales", "foja_historial", "foja_archivos", "foja_archivos_datos", "foja_plantillas"}  # el stock sólo se mueve desde el módulo
 # Farmacia: Luz carga y edita sólo cuando lo pide rchar (con sus propias herramientas: vitae/ia/experta_farmacia.py).
 _SOLO_RCHAR = {"farmacia", "farmacia_movimientos"}
