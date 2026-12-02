@@ -53,8 +53,8 @@ CON_MEDICACION = bool(_CFG.get("medicacion", not _CFG))
 MEDICACION, GENERAL = "Medicación", "General"
 EFECTIVO, MERCADO_PAGO = "Efectivo", "Mercado Pago"
 MEDIOS = [EFECTIVO, MERCADO_PAGO] if CON_MEDICACION else [EFECTIVO]
-# Sólo Caja Quirófano (Ramiro, dic-2026): además de la rendición, salen pagos al personal de la cirugía (con la
-# cirugía de Agenda Quirófano) y compras en efectivo a proveedores (no tocan Proveedores VM). Sin comprobante.
+# Sólo Caja Quirófano (Ramiro, dic-2026): además de la rendición, salen pagos al personal (con la cirugía de
+# Agenda Quirófano si se quiere) y compras en efectivo a proveedores (no tocan Proveedores VM). Sin comprobante.
 CON_SALIDAS = bool(_CFG.get("salidas", False))
 TIPOS_SALIDA = ["Instrumentador/a", "Circulante", "Enfermera", "Proveedor", "Otro"]
 PERSONAL = TIPOS_SALIDA[:3]
@@ -318,8 +318,6 @@ def validar(tipo: str, f: Any, importe: Any, moneda: str, cotizacion: Any, conce
             return "Elegí el tipo de salida."
         if not _txt(pagado_a):
             return "Falta a quién se le paga."
-        if tipo_salida in PERSONAL and not _txt(cirugia):
-            return f"Elegí la cirugía (o «{SIN_CIRUGIA}»)."
     if tipo == EGRESO and not _txt(concepto):
         return "Falta el concepto del egreso."
     if medio not in MEDIOS:
@@ -1190,9 +1188,8 @@ def _dialogo_editar(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
                     agenda = ctx["leer"](TABLA_AGENDA)
                 except Exception:
                     agenda = None
-                ops = list(dict.fromkeys(([f["cirugia"]] if f["cirugia"] else []) + cirugias(agenda, ctx["hoy"])
-                                         + [SIN_CIRUGIA]))
-                extra["cirugia"] = st.selectbox("Cirugía", ops, key=f"{k}_cir",
+                ops = list(dict.fromkeys(([f["cirugia"]] if f["cirugia"] else []) + cirugias(agenda, ctx["hoy"])))
+                extra["cirugia"] = st.selectbox("Cirugía (opcional)", ops, key=f"{k}_cir", placeholder="Sin cirugía",
                                                 index=ops.index(f["cirugia"]) if f["cirugia"] in ops else None) or ""
         con = st.text_input("Concepto", value=f["concepto"], key=f"{k}_co")
         obs = st.text_input("Observaciones", value=f["observaciones"], key=f"{k}_o")
@@ -1292,8 +1289,8 @@ def _render_salida(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
             agenda = ctx["leer"](TABLA_AGENDA)
         except Exception:
             agenda = None
-        ops = cirugias(agenda, ctx["hoy"]) + [SIN_CIRUGIA]
-        cir = st.selectbox("Cirugía", ops, index=None, key=f"{K}_s_cir_{v}", placeholder="Elegí la cirugía") or ""
+        cir = st.selectbox("Cirugía (opcional)", cirugias(agenda, ctx["hoy"]), index=None, key=f"{K}_s_cir_{v}",
+                           placeholder="Sin cirugía") or ""
     con = st.text_input("Concepto" + (" (opcional)" if tipo_s in PERSONAL else ""), key=f"{K}_s_con_{v}",
                         placeholder="Qué se compró" if tipo_s == "Proveedor" else "")
     obs = st.text_input("Observaciones (opcional)", key=f"{K}_s_obs_{v}")
