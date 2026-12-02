@@ -486,7 +486,8 @@ _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formular
                         "med_catalogo": "Medicamentos Fertilidad", "med_precios_historial": "Medicamentos Fertilidad",
                         "med_sobrantes_notas": "Medicamentos Fertilidad",
                         "presupuestos_vmr_precios": "Presupuestos VMR", "presupuestos_vm_precios": "Presupuestos VM",
-                        "farmacia_lotes": "Farmacia",
+                        "farmacia_lotes": "Farmacia", "farmacia_pedidos": "Farmacia",
+                        "farmacia_proveedores": "Farmacia", "farmacia_pedidos_datos": "Farmacia",
                         "caja_vmr_frascos": "Caja VMR",
                         "banco_macro_cobros": "Banco Macro VMR",
                         "cuenta_corriente_vm_pagos": "Proveedores VM",
@@ -629,6 +630,7 @@ _SECCION_NOMBRES = {
 # Primera coincidencia gana: palabra clave (en minúsculas) -> ícono.
 _SECCION_ICONOS = [
     ("flujo de pacientes", "route"), ("plan de cancelación", "event_repeat"), ("planes y pacientes", "groups"),
+    ("cotizaciones", "request_quote"), ("pedidos", "local_shipping"),
     ("vista original", "grid_on"), ("mapa", "map"), ("buscador", "search"), ("comparador", "compare"),
     ("ficha", "description"), ("reglas", "rule"), ("conciliación", "compare_arrows"),
     ("director ia", "auto_awesome"), (r"\bia\b", "auto_awesome"), ("columnas", "tune"), ("registros", "table_view"),
@@ -22333,6 +22335,7 @@ def render_facturacion_pro(
 
                 df_movimientos_farmacia = pd.DataFrame()
 
+            from vitae.core.config import LOGO_PATH as _logo_farmacia
             from vitae.modulos import farmacia_guardado as _farm_guardado
             from vitae.modulos import farmacia_lotes as _farm_lotes
 
@@ -22355,6 +22358,9 @@ def render_facturacion_pro(
                 guardar_lotes_callback=lambda df_nuevo: _farm_guardado.guardar_lotes(
                     df_nuevo, leer=get_df, escribir=sync_df_to_sheet, usuario=_usuario_farm),
                 leer_auditoria=lambda: get_df(_farm_guardado.HISTORIAL),
+                leer_tabla=get_df,
+                guardar_tabla=lambda tabla_, df_nuevo: sync_df_to_sheet(tabla_, df_nuevo),
+                logo=_logo_farmacia if _logo_farmacia.exists() else None,
             )
 
             return
