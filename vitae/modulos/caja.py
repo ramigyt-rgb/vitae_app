@@ -1624,6 +1624,21 @@ def _acciones_fondo(raw: pd.DataFrame, d: pd.DataFrame, metas: pd.DataFrame | No
             guardar(nuevo, msg, mes_ir)
 
 
+def _caja_efectivo(cfg: Any, *, leer: Callable[[str], Any], guardar_tabla: Callable[[str, pd.DataFrame], Any],
+                   usuario: str) -> None:
+    """Caja Administración (dentro de Caja VMR) / Caja Quirófano (dentro de Caja VM): el mismo módulo de siempre."""
+    from vitae.modulos import vmr_conjunto as vc
+
+    logo = None
+    try:
+        from vitae.core.config import LOGO_PATH
+
+        logo = LOGO_PATH if LOGO_PATH.exists() else None
+    except Exception:
+        pass
+    vc.modulo_efectivo(cfg).render(st, leer=leer, guardar=guardar_tabla, usuario=usuario, logo=logo)
+
+
 def _total_con_banco(d: pd.DataFrame, raw: pd.DataFrame, *, tabla: str, nombre: str, total_v: str, k: str,
                      leer: Callable[[str], Any], cfg: Any, selector: Callable[..., str] | None = None) -> None:
     """Total de la empresa con una sola caja (Caja VM) y su banco: saldo de todo junto, cómo se reparte, pases para
@@ -1633,23 +1648,27 @@ def _total_con_banco(d: pd.DataFrame, raw: pd.DataFrame, *, tabla: str, nombre: 
     cajas = cajas_internas(tabla)
     m = vc.leer_banco(leer, cfg)
     pases = vc.vinculadas(raw)
+    de = vc.leer_efectivo(leer, cfg)
     lista = sorted(set(meses(d)) - {SIN_FECHA} | ({vc._mes(f) for f in m["fecha"]} if len(m) else set())
                    | {str(pd.Period(date.today(), freq="M"))}, reverse=True)
     mes = st.selectbox("Mes", lista, key=f"{k}tot_mes", format_func=nombre_mes)
-    r = vc.total_vmr(d, m, mes, cajas, pases)
+    r = vc.total_vmr(d, m, mes, cajas, pases, de, cfg)
     tarjetas_kpi([
         ("Saldo inicial", pesos(r["inicial"]), f"1/{int(mes[5:])}/{mes[:4]}", "#8A7F85"),
         ("Entradas", pesos(r["entradas"]), nombre_mes(mes), "#2F7D4F"),
         ("Salidas", pesos(r["salidas"]), f"{r['movimientos']} movimientos", "#A33B4C"),
-        ("Saldo", pesos(r["saldo"]), f"{nombre} + {cfg.banco}", "#8C2853"),
+        ("Saldo", pesos(r["saldo"]), f"{nombre} + {cfg.nombre_efectivo} + {cfg.banco}" if r["efectivo"]["hay"]
+         else f"{nombre} + {cfg.banco}", "#8C2853"),
     ])
     try:
         pend = len(vc.candidatos(m, raw, leer(cfg.tabla_pases)))
     except Exception:
         pend = 0
-    dist = distribucion_html(d, mes, tabla, cajas, total_v, None, otro_saldo=r["banco"]["saldo"])
+    dist = distribucion_html(d, mes, tabla, cajas, total_v, None,
+                             otro_saldo=r["banco"]["saldo"] + r["efectivo"]["saldo"])
     dist = dist.replace(f"</i>{EFECTIVO}<em>", f"</i>{html.escape(nombre)}<em>")  # una sola caja: se llama como el módulo
-    st.markdown(vc.con_banco_html(dist, r["banco"], r["cajas"]["saldo"], pend, total_v, cfg), unsafe_allow_html=True)
+    st.markdown(vc.con_banco_html(dist, r["banco"], r["cajas"]["saldo"], pend, total_v, cfg, r["efectivo"],
+                                  vc.resumen_efectivo(de, mes, "USD", cfg)), unsafe_allow_html=True)
     if pend:
         st.markdown(f'<div class="cj-aviso">{pend} movimiento(s) del banco pueden ser pases con {nombre}: '
                     f'confirmalos en {cfg.banco} → «Pases con la caja».</div>', unsafe_allow_html=True)
@@ -1725,7 +1744,7 @@ def render_caja(
     total_v = "Total " + nombre.replace("Caja ", "")
     vista = total_v
     if multi:
-        opciones_v = [total_v, *cajas] + ([vc.BANCO] if con_banco else [])
+        opciones_v = [total_v, *cajas] + ([vc.VMR.nombre_efectivo, vc.BANCO] if con_banco else [])
         if st.session_state.get(f"{k}vista") not in opciones_v + [None]:
             st.session_state[f"{k}vista"] = total_v
         vista = st.segmented_control("Caja interna", opciones_v, default=total_v, key=f"{k}vista",
@@ -1735,10 +1754,13 @@ def render_caja(
 
         bmp.render(st, leer=leer, guardar=guardar_tabla, usuario=usuario)
         return
+    if con_banco and vista == vc.VMR.nombre_efectivo:
+        _caja_efectivo(vc.VMR, leer=leer, guardar_tabla=guardar_tabla, usuario=usuario)
+        return
     # Caja VM con el Banco Galicia VM adentro (sólo administradores, dic-2026): Total VM / Caja VM / Banco Galicia
     if tabla in vc.CONJUNTOS and not multi and es_admin and leer is not None and guardar_tabla is not None:
         cfg = vc.conjunto(tabla)
-        opciones_vm = [total_v, nombre, cfg.banco]
+        opciones_vm = [total_v, nombre, cfg.nombre_efectivo, cfg.banco]
         if st.session_state.get(f"{k}cuenta_vm") not in opciones_vm + [None]:
             st.session_state[f"{k}cuenta_vm"] = total_v
         cuenta_vm = st.segmented_control("Cuenta", opciones_vm, default=total_v, key=f"{k}cuenta_vm",
@@ -1749,6 +1771,9 @@ def render_caja(
 
             bmp.render(st, leer=leer, guardar=guardar_tabla, usuario=usuario, cuenta=bg.GALICIA)
             return
+        if cuenta_vm == cfg.nombre_efectivo:
+            _caja_efectivo(cfg, leer=leer, guardar_tabla=guardar_tabla, usuario=usuario)
+            return
         if cuenta_vm == total_v:
             _total_con_banco(d, raw, tabla=tabla, nombre=nombre, total_v=total_v, k=k, leer=leer, cfg=cfg,
                              selector=selector)
@@ -1756,6 +1781,7 @@ def render_caja(
     es_total = multi and vista == total_v
     m_banco = vc.leer_banco(leer) if (con_banco and es_total) else None
     pases_b = vc.vinculadas(raw) if m_banco is not None else set()
+    d_ef = vc.leer_efectivo(leer, vc.VMR) if m_banco is not None else None
     dv = d if (not multi or es_total) else de_caja(d, vista)
 
     lista = meses(d)
@@ -1786,7 +1812,7 @@ def render_caja(
 
     def _resumen(moneda: str) -> dict[str, Any]:
         if es_total and m_banco is not None and moneda == "ARS":
-            return vc.total_vmr(d, m_banco, mes, cajas, pases_b)  # cajas + banco
+            return vc.total_vmr(d, m_banco, mes, cajas, pases_b, d_ef, vc.VMR)  # cajas + Caja Administración + banco
         if es_total:
             return resumen_total(d, mes, moneda, cajas)
         if multi:
@@ -1839,8 +1865,9 @@ def render_caja(
             except Exception:
                 pend = 0
             st.markdown(vc.con_banco_html(distribucion_html(d, mes, tabla, cajas, total_v, metas,
-                                                            otro_saldo=r["banco"]["saldo"]),
-                                          r["banco"], r["cajas"]["saldo"], pend, total_v), unsafe_allow_html=True)
+                                                            otro_saldo=r["banco"]["saldo"] + r["efectivo"]["saldo"]),
+                                          r["banco"], r["cajas"]["saldo"], pend, total_v, vc.VMR, r["efectivo"],
+                                          vc.resumen_efectivo(d_ef, mes, "USD", vc.VMR)), unsafe_allow_html=True)
             if pend:
                 st.markdown(f'<div class="cj-aviso">{pend} movimiento(s) del banco pueden ser pases con una caja: '
                             f'confirmalos en {vc.BANCO} → «Pases con las cajas».</div>', unsafe_allow_html=True)

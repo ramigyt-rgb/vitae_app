@@ -45,6 +45,8 @@ class Conjunto:
     tabla_pases: str
     nombre_caja: str
     empresa: str
+    caja_efectivo: str = ""      # la caja de efectivo que le rinde (Caja Administración / Caja Quirófano)
+    nombre_efectivo: str = ""
 
     @property
     def otra_cuenta(self) -> str:
@@ -52,9 +54,10 @@ class Conjunto:
 
 
 VMR = Conjunto(banco=BANCO, tabla_banco=TABLA_BANCO, tabla_caja=TABLA_CAJA, tabla_pases=TABLA_PASES,
-               nombre_caja="Caja VMR", empresa="VMR")
+               nombre_caja="Caja VMR", empresa="VMR", caja_efectivo="caja_administracion",
+               nombre_efectivo="Caja Administración")
 VM = Conjunto(banco="Banco Galicia", tabla_banco="banco_galicia_vm", tabla_caja="caja_vm", tabla_pases="caja_vm_pases",
-              nombre_caja="Caja VM", empresa="VM")
+              nombre_caja="Caja VM", empresa="VM", caja_efectivo="caja_quirofano", nombre_efectivo="Caja Quirófano")
 CONJUNTOS = {c.tabla_caja: c for c in (VMR, VM)}
 
 
@@ -136,15 +139,103 @@ def resumen_banco(m: pd.DataFrame, mes: str, pases: set[str] | None = None) -> d
             "movimientos": int(len(x)), "hay": True}
 
 
-def total_vmr(d: pd.DataFrame, m: pd.DataFrame, mes: str, cajas: list[str], pases: set[str]) -> dict[str, Any]:
-    """Total de VMR en pesos: cajas internas + banco (los pases y transferencias no son entradas ni salidas)."""
+def total_vmr(d: pd.DataFrame, m: pd.DataFrame, mes: str, cajas: list[str], pases: set[str],
+              de: pd.DataFrame | None = None, cfg: Conjunto | None = None) -> dict[str, Any]:
+    """Total de VMR en pesos: cajas internas + banco + caja de efectivo (``de``, ya preparada; Caja Administración en
+    VMR, Caja Quirófano en VM). Los pases, las transferencias y las rendiciones no son entradas ni salidas."""
     from vitae.modulos import caja as cj
 
     c = cj.resumen_total(d, mes, "ARS", cajas)
     b = resumen_banco(m, mes, pases)
-    return {"inicial": round(c["inicial"] + b["inicial"], 2), "entradas": round(c["entradas"] + b["entradas"], 2),
-            "salidas": round(c["salidas"] + b["salidas"], 2), "saldo": round(c["saldo"] + b["saldo"], 2),
-            "movimientos": c["movimientos"] + b["movimientos"], "cajas": c, "banco": b}
+    e = resumen_efectivo(de, mes, "ARS", cfg or VMR)
+    entr_c, sal_c = c["entradas"], c["salidas"]
+    if e["hay"]:  # lo que entró en la caja por una rendición ya contó cuando entró en la caja de efectivo
+        cs = cj.resumen_total(sin_rendiciones(d, de, cfg or VMR), mes, "ARS", cajas)
+        entr_c, sal_c = cs["entradas"], cs["salidas"]
+    return {"inicial": round(c["inicial"] + b["inicial"] + e["inicial"], 2),
+            "entradas": round(entr_c + b["entradas"] + e["entradas"], 2),
+            "salidas": round(sal_c + b["salidas"] + e["salidas"], 2),
+            "saldo": round(c["saldo"] + b["saldo"] + e["saldo"], 2),
+            "movimientos": c["movimientos"] + b["movimientos"] + e["movimientos"], "cajas": c, "banco": b,
+            "efectivo": e}
+
+
+# ---------------------------------------------------------------------------
+# La caja de efectivo (Caja Administración en VMR, Caja Quirófano en VM) dentro del total
+# ---------------------------------------------------------------------------
+def modulo_efectivo(cfg: Conjunto) -> Any:
+    if cfg.caja_efectivo == "caja_quirofano":
+        from vitae.modulos import caja_quirofano as mod
+    else:
+        from vitae.modulos import caja_administracion as mod
+    return mod
+
+
+def leer_efectivo(leer: Callable[[str], Any] | None, cfg: Conjunto = VMR) -> pd.DataFrame | None:
+    """La caja de efectivo ya preparada (None si no hay o no se puede leer)."""
+    if not cfg.caja_efectivo or leer is None:
+        return None
+    try:
+        return modulo_efectivo(cfg).preparar(leer(cfg.caja_efectivo))
+    except Exception:
+        return None
+
+
+def _partes_efectivo(de: pd.DataFrame, moneda: str, cfg: Conjunto) -> pd.DataFrame:
+    """Un renglón por movimiento que cuenta (no histórico, no anulado, con fecha): entrada, salida, efectivo y lo que
+    está en camino. La rendición confirmada sale de la caja de efectivo y ya está en la caja (es un pase); la
+    pendiente queda «en camino»; los cobros por Mercado Pago sin confirmar también."""
+    mod = modulo_efectivo(cfg)
+    x = de[~de["_historico"] & de["_activo"] & (de["moneda"] == moneda) & de["_fecha"].notna()]
+    imp = x["_importe"].astype(float)
+    ing = x["_ingreso"].astype(float)
+    mp_pend = imp.where((x["tipo"] == mod.INGRESO) & x["_mp"] & (x["mp_estado"] != mod.CONFIRMADA), 0.0)
+    egr = imp.where(x["tipo"] == mod.EGRESO, 0.0)
+    rend = imp.where(x["tipo"] == mod.RENDICION, 0.0)
+    rend_pend = rend.where(x["rendicion_estado"] != mod.CONFIRMADA, 0.0)
+    return pd.DataFrame({"fecha": x["_fecha"], "entrada": ing + mp_pend, "salida": egr,
+                         "aporte": ing + mp_pend - egr - (rend - rend_pend),
+                         "efectivo": ing - egr - rend, "camino": rend_pend + mp_pend,
+                         "mueve": (ing + mp_pend + egr + rend) > 0.004})
+
+
+def resumen_efectivo(de: pd.DataFrame | None, mes: str, moneda: str = "ARS", cfg: Conjunto = VMR) -> dict[str, Any]:
+    """Mes de la caja de efectivo para el total: saldo = efectivo en la caja + lo que está en camino."""
+    vacio = {"inicial": 0.0, "entradas": 0.0, "salidas": 0.0, "saldo": 0.0, "efectivo": 0.0, "camino": 0.0,
+             "movimientos": 0, "hay": False}
+    if de is None or not isinstance(de, pd.DataFrame) or de.empty or "_historico" not in de.columns:
+        return vacio
+    p = _partes_efectivo(de, moneda, cfg)
+    if p.empty:
+        return {**vacio, "hay": True}
+    ini, fin = pd.Period(mes, freq="M").start_time, pd.Period(mes, freq="M").end_time
+    antes, hasta = p[p["fecha"] < ini], p[p["fecha"] <= fin]
+    en = p[(p["fecha"] >= ini) & (p["fecha"] <= fin)]
+    return {"inicial": round(float(antes["aporte"].sum()), 2), "entradas": round(float(en["entrada"].sum()), 2),
+            "salidas": round(float(en["salida"].sum()), 2), "saldo": round(float(hasta["aporte"].sum()), 2),
+            "efectivo": round(float(hasta["efectivo"].sum()), 2), "camino": round(float(hasta["camino"].sum()), 2),
+            "movimientos": int(en["mueve"].sum()), "hay": True}
+
+
+_REF = re.compile(r"\[([A-Z]{2}-[A-Za-z0-9-]+)\]")
+
+
+def ids_rendiciones(de: pd.DataFrame | None, cfg: Conjunto = VMR) -> set[str]:
+    if de is None or not isinstance(de, pd.DataFrame) or de.empty or "tipo" not in de.columns:
+        return set()
+    return set(de.loc[de["tipo"] == modulo_efectivo(cfg).RENDICION, "id"].map(_txt)) - {""}
+
+
+def de_rendicion(d: pd.DataFrame, de: pd.DataFrame | None, cfg: Conjunto = VMR) -> pd.Series:
+    """Renglones de la caja que son una rendición de la caja de efectivo (``[CA-…]`` / ``[CQ-…]`` en observaciones)."""
+    ids = ids_rendiciones(de, cfg)
+    if d.empty or not ids or "_obs" not in d.columns:
+        return pd.Series(False, index=d.index, dtype=bool)
+    return d["_obs"].map(lambda t: any(r in ids for r in _REF.findall(_txt(t)))).astype(bool)
+
+
+def sin_rendiciones(d: pd.DataFrame, de: pd.DataFrame | None, cfg: Conjunto = VMR) -> pd.DataFrame:
+    return d[~de_rendicion(d, de, cfg)]
 
 
 def tarjeta_banco_html(b: dict[str, Any], pendientes: int, total: float, cfg: Conjunto = VMR) -> str:
@@ -167,23 +258,50 @@ def tarjeta_banco_html(b: dict[str, Any], pendientes: int, total: float, cfg: Co
 COLOR = "#2F5D8C"
 
 
-def con_banco_html(html_cajas: str, b: dict[str, Any], tot_cajas: float, pendientes: int, titulo: str,
-                   cfg: Conjunto = VMR) -> str:
-    """Agrega el banco a la distribución de Caja VMR: el título pasa a ser el total de VMR (cajas + banco)."""
+COLOR_EFECTIVO = "#7A5C99"
+
+
+def tarjeta_efectivo_html(e: dict[str, Any], total: float, cfg: Conjunto = VMR, usd: dict[str, Any] | None = None) -> str:
+    """La tarjeta de la caja de efectivo (Caja Administración / Caja Quirófano) en la distribución del total."""
     from vitae.modulos import caja as cj
 
-    total = tot_cajas + b["saldo"]
+    pct = (e["saldo"] / total * 100) if abs(total) > 0.004 else 0.0
+    lineas = [f'<div><span>Efectivo</span><b>{cj.pesos(e["efectivo"])}</b></div>']
+    if abs(e["camino"]) > 0.004:
+        lineas.append(f'<div><span>En camino</span><b>{cj.pesos(e["camino"])}</b></div>')
+    if usd and (abs(usd["efectivo"]) > 0.004 or abs(usd["camino"]) > 0.004):
+        lineas.append(f'<div class="sep"><span>Dólares (aparte)</span><b>{cj.dinero(usd["saldo"], "USD")}</b></div>')
+    return (f'<div class="cj-caja" style="border-top-color:{COLOR_EFECTIVO}"><div class="n"><i style="background:'
+            f'{COLOR_EFECTIVO}"></i>{cfg.nombre_efectivo}<em>{pct:.0f}%</em></div><div class="v">{cj.pesos(e["saldo"])}'
+            f'</div><div class="d">{"".join(lineas)}</div></div>')
+
+
+def con_banco_html(html_cajas: str, b: dict[str, Any], tot_cajas: float, pendientes: int, titulo: str,
+                   cfg: Conjunto = VMR, efectivo: dict[str, Any] | None = None,
+                   efectivo_usd: dict[str, Any] | None = None) -> str:
+    """Agrega el banco (y la caja de efectivo) a la distribución de Caja VMR: el título pasa a ser el total de VMR
+    (cajas + caja de efectivo + banco)."""
+    from vitae.modulos import caja as cj
+
+    e = efectivo if (efectivo and efectivo.get("hay")) else None
+    total = tot_cajas + b["saldo"] + (e["saldo"] if e else 0.0)
     h = html_cajas
     # título: el total con el banco
     h = re.sub(r'(<div class="cj-dist-cab"><b>)[^·<]+· [^·<]+', lambda m_: f'{m_.group(1)}{titulo} · {cj.pesos(total)}', h,
                count=1)
-    # barra: el banco al final (las cajas ya vienen calculadas sobre el total con el banco: ``otro_saldo``)
+    # barra: la caja de efectivo y el banco al final (las cajas ya vienen calculadas sobre el total: ``otro_saldo``)
     ocupado = sum(float(w) for w in re.findall(r'<i style="width:([\d.]+)%', h))
-    ancho = max(100.0 - ocupado, 0.0) if b["saldo"] > 0 else 0.0
+    ancho_e = (e["saldo"] / total * 100) if (e and e["saldo"] > 0 and total > 0) else 0.0
+    ancho_e = min(ancho_e, max(100.0 - ocupado, 0.0))
+    ancho = max(100.0 - ocupado - ancho_e, 0.0) if b["saldo"] > 0 else 0.0
+    barra = (f'<i style="width:{ancho_e:.2f}%;background:{COLOR_EFECTIVO}" title="{cfg.nombre_efectivo}"></i>'
+             if ancho_e else "")
     h = h.replace('</div><div class="cj-cajas">',
-                  f'<i style="width:{ancho:.2f}%;background:{COLOR}" title="{cfg.banco}"></i></div><div class="cj-cajas">', 1)
-    # tarjeta del banco al final
-    return h[: h.rfind("</div></div>")] + tarjeta_banco_html(b, pendientes, total, cfg) + "</div></div>"
+                  f'{barra}<i style="width:{ancho:.2f}%;background:{COLOR}" title="{cfg.banco}"></i></div>'
+                  '<div class="cj-cajas">', 1)
+    # tarjetas de la caja de efectivo y del banco al final
+    extra = tarjeta_efectivo_html(e, total, cfg, efectivo_usd) if e else ""
+    return h[: h.rfind("</div></div>")] + extra + tarjeta_banco_html(b, pendientes, total, cfg) + "</div></div>"
 
 
 # ---------------------------------------------------------------------------
@@ -358,12 +476,15 @@ def _destino_caja(concepto: str, obs: str, cuenta: str) -> str:
     return "Otros egresos"
 
 
-def flujo(d: pd.DataFrame, m: pd.DataFrame, pases: set[str], cfg: Conjunto = VMR) -> pd.DataFrame:
-    """Un renglón por movimiento real de VMR (cajas + banco), en pesos, sin saldos iniciales, transferencias entre
-    cajas, frascos ni pases: fecha, mes, origen (cajas internas o banco), tipo (ingreso/egreso), categoría, importe."""
+def flujo(d: pd.DataFrame, m: pd.DataFrame, pases: set[str], cfg: Conjunto = VMR,
+          de: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Un renglón por movimiento real de VMR (cajas + caja de efectivo + banco), en pesos, sin saldos iniciales,
+    transferencias entre cajas, frascos, pases ni rendiciones: fecha, mes, origen, tipo (ingreso/egreso), categoría,
+    importe."""
     filas: list[dict[str, Any]] = []
     if not d.empty:
         x = d[~d["_inicial"] & ~d["_es_frasco"] & ~d["_transferencia"] & (d["_moneda"] == "ARS") & d["_fecha"].notna()]
+        x = x[~de_rendicion(x, de, cfg)]  # ya contó como ingreso de la caja de efectivo
         for r in x.to_dict("records"):
             frasco = _txt(r.get("_frasco"))
             if r["_entrada"] > 0.004:
@@ -374,6 +495,22 @@ def flujo(d: pd.DataFrame, m: pd.DataFrame, pases: set[str], cfg: Conjunto = VMR
                 filas.append({"fecha": r["_fecha"], "cuenta": r["_cuenta"], "tipo": "Egreso",
                               "categoria": _destino_caja(r["_concepto"], r.get("_obs", ""), r["_cuenta"]),
                               "importe": float(r["_salida"]), "concepto": r["_concepto"]})
+    if de is not None and isinstance(de, pd.DataFrame) and not de.empty and "_historico" in de.columns:
+        mod = modulo_efectivo(cfg)
+        x = de[~de["_historico"] & de["_activo"] & (de["moneda"] == "ARS") & de["_fecha"].notna()]
+        for r in x.to_dict("records"):
+            imp, med = float(r["_importe"]), bool(r["_medicacion"])
+            if r["tipo"] == mod.INGRESO and not r["_mp"] and imp > 0.004:
+                cat = "Efectivo medicación" if med else "Efectivo"
+            elif r["tipo"] == mod.INGRESO and r["_mp"] and r["mp_estado"] != mod.CONFIRMADA and imp > 0.004:
+                cat = "Medicación (Mercado Pago)" if med else "Mercado Pago"  # confirmado ya está en la caja
+            elif r["tipo"] == mod.EGRESO and imp > 0.004:
+                cat = "Otros egresos"
+            else:
+                continue
+            filas.append({"fecha": r["_fecha"], "cuenta": cfg.nombre_efectivo,
+                          "tipo": "Egreso" if r["tipo"] == mod.EGRESO else "Ingreso", "categoria": cat,
+                          "importe": imp, "concepto": _txt(r.get("concepto")) or _txt(r.get("tipo"))})
     if not m.empty:
         x = m[~m["inicial"] & ~m["clave"].isin(pases)]
         for r in x.to_dict("records"):
@@ -403,8 +540,9 @@ def por_categoria(f: pd.DataFrame, tipo: str) -> pd.DataFrame:
     return p.sort_index()
 
 
-def mensual(f: pd.DataFrame, d: pd.DataFrame, m: pd.DataFrame, cajas: list[str], pases: set[str]) -> pd.DataFrame:
-    """Mes a mes: ingresos, egresos, neto y saldo a fin de mes (cajas, banco y total)."""
+def mensual(f: pd.DataFrame, d: pd.DataFrame, m: pd.DataFrame, cajas: list[str], pases: set[str],
+            de: pd.DataFrame | None = None, cfg: Conjunto = VMR) -> pd.DataFrame:
+    """Mes a mes: ingresos, egresos, neto y saldo a fin de mes (cajas —con la de efectivo—, banco y total)."""
     from vitae.modulos import caja as cj
 
     meses_ = sorted(set(f["mes"]) | ({_mes(x) for x in m["fecha"]} if not m.empty else set()) - {""})
@@ -413,6 +551,7 @@ def mensual(f: pd.DataFrame, d: pd.DataFrame, m: pd.DataFrame, cajas: list[str],
         ing = float(f.loc[(f["mes"] == mes) & (f["tipo"] == "Ingreso"), "importe"].sum())
         egr = float(f.loc[(f["mes"] == mes) & (f["tipo"] == "Egreso"), "importe"].sum())
         sc = cj.resumen_total(d, mes, "ARS", cajas)["saldo"] if not d.empty else 0.0
+        sc += resumen_efectivo(de, mes, "ARS", cfg)["saldo"]
         sb = resumen_banco(m, mes, pases)["saldo"] if not m.empty else 0.0
         filas.append({"Mes": mes, "Ingresos": ing, "Egresos": egr, "Neto": ing - egr, "Saldo cajas": sc,
                       "Saldo banco": sb, "Saldo total": sc + sb})
@@ -531,7 +670,8 @@ def render_analisis(st: Any, *, leer: Callable[[str], Any], d: pd.DataFrame, caj
     hoy = hoy or date.today()
     m = leer_banco(leer, cfg)
     pases = vinculadas(raw_caja)
-    f = flujo(d, m, pases, cfg)
+    de = leer_efectivo(leer, cfg)
+    f = flujo(d, m, pases, cfg, de)
     if f.empty:
         st.info("Todavía no hay movimientos.")
         return
@@ -545,7 +685,7 @@ def render_analisis(st: Any, *, leer: Callable[[str], Any], d: pd.DataFrame, caj
         desde, hasta = hasta, desde
     fx = f[(f["mes"] >= desde) & (f["mes"] <= hasta)]
     men = mensual(fx, d, m[(m["fecha"].dt.strftime("%Y-%m") >= desde) & (m["fecha"].dt.strftime("%Y-%m") <= hasta)]
-                  if not m.empty else m, cajas, pases)
+                  if not m.empty else m, cajas, pases, de, cfg)
     vista = st.segmented_control("Ver", ["Mes a mes", "Ingresos por origen", "Egresos por destino"],
                                  default="Mes a mes", key=f"{k}an_vista", label_visibility="collapsed") or "Mes a mes"
     cc = st.column_config
