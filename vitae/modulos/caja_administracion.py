@@ -1105,8 +1105,6 @@ def _render_caja(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
                 quien = f["paciente"] if f["tipo"] == INGRESO else (f"RENDICIÓN A {QUIEN.upper()}"
                                                                      if f["tipo"] == RENDICION
                                                                      else f["pagado_a"] or "EGRESO")
-                if f["tipo"] == EGRESO and f["tipo_salida"]:
-                    tag += f'<span class="ca-tag ca-med">{_e(f["tipo_salida"].lower())}</span>'
                 chico = " · ".join(p for p in (f"DNI {f['dni']}" if f["dni"] else "",
                                                f"cotización {dinero(f['_cotizacion'])}" if moneda == "USD"
                                                and f["_cotizacion"] else "", f["observaciones"]) if p)
