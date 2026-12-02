@@ -27,14 +27,16 @@ import json
 import re
 import unicodedata
 import uuid
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, Callable
 
 import pandas as pd
 
 TABLA = "banco_macro_vmr"
 TABLA_COBROS = "banco_macro_cobros"
 EXTRACTO = "Extracto"
+ANTERIOR = "Anterior"  # lo cargado a mano antes de que mande el extracto: sigue contando (Banco Galicia VM)
 COL_FUENTE, COL_CLAVE = "fuente", "banco_clave"
 EXTRAS = ["fuente", "banco_clave", "banco_ref", "causal", "saldo_banco", "rubro_banco", "cuit", "cuenta_banco",
           "conciliado_con", "importado_el", "importado_por", "banco_orden"]
@@ -60,8 +62,15 @@ R_PRESTAMO = "Préstamos"
 R_TARJETA = "Tarjeta de crédito"
 R_EMBARGO = "Embargos"
 R_OTRO = "Otros"
+# Banco Galicia VM (dic-2026)
+R_PROVEEDOR = "Pago a proveedor"
+R_SUELDOS = "Sueldos"
+R_SERVICIOS = "Servicios (luz, débitos)"
+R_DGR = "DGR Salta"
+R_CMS = "Liquidación Círculo Médico"
+R_VMR = "Vitae Medicina Reproductiva"  # otra empresa: ni ingreso ni gasto de VM (Ramiro: «VMR es aparte de VM»)
 COSTO_BANCARIO = [R_LEY, R_IIBB, R_IVA, R_COMISION, R_INTERES]
-NO_OPERATIVOS = [R_PROPIA]
+NO_OPERATIVOS = [R_PROPIA, R_VMR]
 
 
 def _txt(v: Any) -> str:
@@ -315,7 +324,11 @@ def destino_transferencia(concepto: Any) -> str:
 
 
 def obra_social_de(concepto: Any) -> str:
-    """«TEF DATANET PR OSDE ORG SERV DIRE 30546741253» → «OSDE ORG SERV DIRE»."""
+    """«TEF DATANET PR OSDE ORG SERV DIRE 30546741253» → «OSDE ORG SERV DIRE». En el Galicia el concepto es
+    «Descripción · Quién · …»: el que paga es la segunda parte."""
+    partes = [p_.strip() for p_ in _txt(concepto).split(" · ")]
+    if len(partes) > 1 and partes[1]:
+        return re.sub(r"\s+", " ", re.sub(r"(?<!\d)\d{11}(?!\d)", "", partes[1])).strip()
     t = re.sub(r"(?<!\d)\d{11}(?!\d)", "", _txt(concepto))
     t = re.sub(r"^\s*(TEF\s+DATANET\s+PR|CCERR)\s+", "", t, flags=re.I)
     return re.sub(r"\s+", " ", t).strip()
@@ -340,6 +353,12 @@ def es_extracto(raw: pd.DataFrame | None) -> pd.Series:
     if not isinstance(raw, pd.DataFrame) or raw.empty or COL_FUENTE not in raw.columns:
         return pd.Series(False, index=raw.index if isinstance(raw, pd.DataFrame) else None, dtype=bool)
     return raw[COL_FUENTE].map(_txt).str.lower().eq(EXTRACTO.lower())
+
+
+def es_anterior(raw: pd.DataFrame | None) -> pd.Series:
+    if not isinstance(raw, pd.DataFrame) or raw.empty or COL_FUENTE not in raw.columns:
+        return pd.Series(False, index=raw.index if isinstance(raw, pd.DataFrame) else None, dtype=bool)
+    return raw[COL_FUENTE].map(_txt).str.lower().eq(ANTERIOR.lower())
 
 
 def claves(raw: pd.DataFrame | None) -> set[str]:
@@ -590,7 +609,7 @@ def previstos(raw: pd.DataFrame | None) -> pd.DataFrame:
         return pd.DataFrame(columns=cols)
     from vitae.modulos import caja as cj
 
-    x = raw[~es_extracto(raw)]
+    x = raw[~es_extracto(raw) & ~es_anterior(raw)]
     if x.empty:
         return pd.DataFrame(columns=cols)
     d = cj.preparar(x)
@@ -609,9 +628,9 @@ def conciliar(m: pd.DataFrame, p: pd.DataFrame, *, antes: int = 3, despues: int 
         return out
     usados: set[str] = set()
     validas = set(m["clave"])
-    for r in p.to_dict("records"):
+    for r in p.to_dict("records"):  # a mano: varios anotados pueden ir con un mismo movimiento (pago de 3 facturas)
         c = r["conciliado_con"]
-        if c and c in validas and c not in usados:
+        if c and c in validas:
             out[int(r["_i"])] = c
             usados.add(c)
     cand = m[~m["inicial"]]
@@ -669,12 +688,13 @@ def normalizar_cobros(raw: pd.DataFrame | None) -> pd.DataFrame:
     return x[x["id"] != ""].reset_index(drop=True)
 
 
-def cobros_os(m: pd.DataFrame, cobros: pd.DataFrame | None) -> pd.DataFrame:
+def cobros_os(m: pd.DataFrame, cobros: pd.DataFrame | None, rubros_cobro: tuple[str, ...] = (R_OS,)
+              ) -> pd.DataFrame:
     """Cada cobro de obra social del extracto con su estado (sin asociar / asociado / revisado)."""
     c = normalizar_cobros(cobros)
     c = c[c["estado"] != ANULADO]
     por = {r["banco_clave"]: r for r in c.to_dict("records")}
-    x = m[m["rubro"] == R_OS] if len(m) else m
+    x = m[m["rubro"].isin(rubros_cobro) & (m["importe"] > 0)] if len(m) else m
     filas = []
     for r in x.to_dict("records"):
         a = por.get(r["clave"])
@@ -890,3 +910,33 @@ def excel(m: pd.DataFrame, p: pd.DataFrame | None = None) -> bytes:
             p.assign(fecha=p["fecha"].dt.strftime("%d/%m/%Y")).drop(columns=["_i"], errors="ignore").to_excel(
                 w, sheet_name="Pendientes", index=False)
     return buf.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Cada cuenta bancaria con extracto (Banco Macro VMR, Banco Galicia VM)
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Cuenta:
+    nombre: str              # «Banco Macro VMR»
+    banco: str               # «Banco Macro»
+    empresa: str             # «VMR» / «VM»
+    tabla: str
+    tabla_cobros: str
+    practicas: str           # facturacion_vmr / facturacion_vm
+    arca: str
+    k: str                   # prefijo de claves de pantalla
+    lector: Callable[[str, bytes], dict[str, Any]]
+    archivo: str             # cómo se llama el archivo que se sube
+    tipos: tuple[str, ...] = ("xls", "xlsx", "csv", "pdf")
+    rubros_cobro: tuple[str, ...] = (R_OS,)
+    proveedores: str = ""    # cuenta corriente para vincular pagos a proveedores ("" = no)
+    tabla_pagos_banco: str = ""
+    caja: str = ""           # la caja con la que hay pases
+    secciones_extra: tuple[str, ...] = field(default_factory=tuple)
+    importador: Callable[..., tuple[pd.DataFrame, int]] | None = None  # None = ``importar``
+    desde: Any = None        # el extracto manda desde esta fecha (lo anterior del archivo no se importa)
+
+
+MACRO = Cuenta(nombre="Banco Macro VMR", banco="Banco Macro", empresa="VMR", tabla=TABLA, tabla_cobros=TABLA_COBROS,
+               practicas="facturacion_vmr", arca="arca_vmr", k="bmacro", lector=leer_extracto,
+               archivo="Extracto del Banco Macro (Últimos Movimientos)", caja="caja_vmr")

@@ -1,4 +1,4 @@
-"""Banco Macro VMR → Análisis (la lógica está en ``banco_macro_analisis.py``)."""
+"""Banco Macro VMR / Banco Galicia VM → Análisis (la lógica está en ``banco_macro_analisis.py``)."""
 from __future__ import annotations
 
 from typing import Any, Callable
@@ -15,12 +15,14 @@ _LAYOUT = {"margin": {"l": 10, "r": 10, "t": 10, "b": 10}, "legend": {"orientati
            "yaxis": {"tickformat": ",.0f"}}
 
 
-def render(st: Any, *, m: pd.DataFrame, leer: Callable[[str], pd.DataFrame | None], hoy: Any) -> None:
+def render(st: Any, *, m: pd.DataFrame, leer: Callable[[str], pd.DataFrame | None], hoy: Any,
+           cuenta: bm.Cuenta | None = None) -> None:
+    cu = cuenta or bm.MACRO
     x_todo = ba.base(m)
     if x_todo.empty:
         st.info("Todavía no hay movimientos para analizar.")
         return
-    nombres = ba.nombres(m, _leer(leer, "arca_vmr"), _leer(leer, bm.TABLA_COBROS))
+    nombres = ba.nombres(m, _leer(leer, cu.arca), _leer(leer, cu.tabla_cobros))
     meses = ba.meses_de(x_todo)
     opciones = _periodos(meses)
     c1, c2 = st.columns([1, 3.2])
@@ -38,7 +40,7 @@ def render(st: Any, *, m: pd.DataFrame, leer: Callable[[str], pd.DataFrame | Non
     elif vista == "Costo bancario":
         _costo(st, x)
     elif vista == "Ingresos":
-        _ingresos(st, x, nombres, leer, hoy)
+        _ingresos(st, x, nombres, leer, hoy, cu)
     elif vista == "Pagos":
         _pagos(st, x, nombres)
     elif vista == "Liquidez":
@@ -49,10 +51,10 @@ def render(st: Any, *, m: pd.DataFrame, leer: Callable[[str], pd.DataFrame | Non
         _comparar(st, m, meses)
     else:
         _alertas(st, m, nombres, hoy)
-    practicas = _practicas(leer, hoy)
+    practicas = _practicas(leer, hoy, cu)
     st.download_button("Excel del análisis", data=ba.excel(m, nombres, desde=desde, hasta=hasta, practicas=practicas,
-                                                            cobros=_leer(leer, bm.TABLA_COBROS)),
-                       file_name=f"banco_macro_analisis_{(desde or meses[0])}_{(hasta or meses[-1])}.xlsx",
+                                                            cobros=_leer(leer, cu.tabla_cobros)),
+                       file_name=f"{cu.tabla}_analisis_{(desde or meses[0])}_{(hasta or meses[-1])}.xlsx",
                        key=f"{K}_xls", icon=":material/download:", use_container_width=True)
 
 
@@ -67,8 +69,8 @@ def _leer(leer: Callable[[str], Any], tabla: str) -> pd.DataFrame | None:
         return None
 
 
-def _practicas(leer: Callable[[str], Any], hoy: Any) -> pd.DataFrame | None:
-    raw = _leer(leer, "facturacion_vmr")
+def _practicas(leer: Callable[[str], Any], hoy: Any, cu: bm.Cuenta | None = None) -> pd.DataFrame | None:
+    raw = _leer(leer, (cu or bm.MACRO).practicas)
     if raw is None or raw.empty:
         return None
     try:
@@ -240,7 +242,9 @@ def _costo(st: Any, x: pd.DataFrame) -> None:
             f"(+{_pct(r['Aumento %'])})" for r in sub.head(5).to_dict("records")))
 
 
-def _ingresos(st: Any, x: pd.DataFrame, nombres: dict[str, str], leer: Callable[[str], Any], hoy: Any) -> None:
+def _ingresos(st: Any, x: pd.DataFrame, nombres: dict[str, str], leer: Callable[[str], Any], hoy: Any,
+              cu: bm.Cuenta | None = None) -> None:
+    cu = cu or bm.MACRO
     os_ = ba.obras_sociales(x, nombres, pd.Timestamp(hoy))
     pag = ba.contrapartes(x, nombres, sentido="entradas")
     con = ba.concentracion(pag)
@@ -267,7 +271,7 @@ def _ingresos(st: Any, x: pd.DataFrame, nombres: dict[str, str], leer: Callable[
         _tabla(st, vista, dinero=["Total", "Promedio"], pct=["%"], fechas=["Último cobro"],
                dias=["Cobros", "Cada cuántos días", "Días sin cobrar"])
         _tabla(st, t, dinero=["Total"])
-    dc = ba.dias_de_cobro(_leer(leer, bm.TABLA_COBROS), _practicas(leer, hoy))
+    dc = ba.dias_de_cobro(_leer(leer, cu.tabla_cobros), _practicas(leer, hoy, cu))
     if len(dc):
         st.markdown("**Días desde la factura hasta el cobro** (cobros asociados a facturas)")
         _tabla(st, dc, dinero=["Cobrado", "Débitos"], dias=["Cobros", "Días promedio", "Días mínimo", "Días máximo"])
