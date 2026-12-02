@@ -442,7 +442,26 @@ USUARIOS_RESTRINGIDOS_POR_DEFECTO = {
 }
 
 
+# Usuarios que sólo ven Facturación Médicos y, adentro, sólo lo de su profesional (Ramiro, dic-2026). Quedan con acceso
+# fijo sin ningún módulo de Vitae (ni Panel, ni Configuración, ni la IA), aunque el secreto USUARIOS_RESTRINGIDOS no
+# los nombre.
+SOLO_FACTURACION_MEDICOS = {"gsoler": "Graciela Soler"}
+
+
+def _fm_profesional_de(user: dict[str, Any] | None = None) -> str | None:
+    """El profesional que ve un usuario de sólo Facturación Médicos (None: los demás)."""
+    user = user or _auth_current_user()
+    if not user:
+        return None
+    return SOLO_FACTURACION_MEDICOS.get(str(user.get("usuario") or "").strip().lower())
+
+
 def _usuarios_restringidos() -> dict[str, list[str]]:
+    base = _usuarios_restringidos_base()
+    return {**base, **{u: [] for u in SOLO_FACTURACION_MEDICOS if u not in base}}
+
+
+def _usuarios_restringidos_base() -> dict[str, list[str]]:
     try:
         from vitae.core.config import _secret
 
@@ -2163,6 +2182,8 @@ FACTURACION_MEDICOS_USUARIOS_POR_DEFECTO = "rchar"
 
 def _auth_ve_facturacion_medicos(user: dict[str, Any] | None = None) -> bool:
     user = user or _auth_current_user()
+    if user and _fm_profesional_de(user):
+        return True  # sólo Facturación Médicos, sólo su profesional
     if not user or _auth_restriccion(user) is not None:
         return False
     try:
@@ -2191,7 +2212,7 @@ def render_facturacion_medicos_pagina() -> None:
     almacen = _fm.Almacen(sheet_id=str(_secret("FACTURACION_MEDICOS_SHEET_ID", "") or "").strip(), leer=get_df,
                           guardar=lambda t, df: sync_df_to_sheet(t, df, limpiar_cache=False))
     try:
-        _fm.render(st, almacen)
+        _fm.render(st, almacen, solo=_fm_profesional_de())
     except Exception as exc:
         if type(exc).__name__ in {"RerunException", "StopException"}:
             raise

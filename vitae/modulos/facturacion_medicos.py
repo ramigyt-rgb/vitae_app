@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import time
+import unicodedata
 import uuid
 from datetime import date, datetime, timedelta
 from io import BytesIO
@@ -199,6 +200,27 @@ def desde_de(prof: pd.DataFrame | None, nombre: str) -> pd.Timestamp:
 
 def nombres_activos(prof: pd.DataFrame) -> list[str]:
     return [n for n, a in zip(prof["nombre"], prof["activo"]) if n and _activo(a)]
+
+
+_TITULOS = {"dr", "dra", "doctor", "doctora", "lic", "lica"}
+
+
+def _palabras(texto: Any) -> list[str]:
+    t = unicodedata.normalize("NFKD", str(texto or "")).encode("ascii", "ignore").decode().lower()
+    return [w for w in re.split(r"[^a-z0-9]+", t) if w and w not in _TITULOS]
+
+
+def nombres_de(nombres: list[str], profesional: str) -> list[str]:
+    """Los profesionales de la lista que son ``profesional`` («Graciela Soler» → «Dra. Graciela Soler», «SOLER
+    GRACIELA»…): todas sus palabras; si ninguno, el apellido (la última palabra) sólo si es uno solo."""
+    buscadas = _palabras(profesional)
+    if not buscadas:
+        return []
+    todas = [n for n in nombres if set(buscadas) <= set(_palabras(n))]
+    if todas:
+        return todas
+    apellido = [n for n in nombres if buscadas[-1] in _palabras(n)]
+    return apellido if len(apellido) == 1 else []
 
 
 def porcentaje_de(prof: pd.DataFrame, nombre: str) -> float:
@@ -647,7 +669,8 @@ def _meses_para_elegir(hoy: date) -> list[str]:
     return [str(actual + 1)] + [str(actual - i) for i in range(0, 24)]
 
 
-def render(st: Any, almacen: Almacen, hoy: date | None = None) -> None:
+def render(st: Any, almacen: Almacen, hoy: date | None = None, solo: str | None = None) -> None:
+    """``solo``: el usuario ve sólo ese profesional (p. ej. gsoler → Graciela Soler) y no la sección Profesionales."""
     hoy = hoy or date.today()
     aviso = st.session_state.pop("fm_aviso", None)
     if aviso:
@@ -666,6 +689,11 @@ def render(st: Any, almacen: Almacen, hoy: date | None = None) -> None:
     fac = preparar_facturas(almacen.leer(TABLA_FACTURAS), prof, hoy)
     pag = preparar_pagos(almacen.leer(TABLA_PAGOS))
     nombres = nombres_activos(prof)
+    if solo is not None:
+        nombres = nombres_de(nombres, solo)
+        if not nombres:
+            st.info(f"Todavía no hay datos de {solo}.")
+            return
     if nombres:  # todo lo de abajo es de un profesional
         quien = st.segmented_control("Profesional", nombres, default=nombres[0], key="fm_profesional",
                                      label_visibility="collapsed") or nombres[0]
@@ -681,6 +709,7 @@ def render(st: Any, almacen: Almacen, hoy: date | None = None) -> None:
         except Exception:
             hon_vmr = None
     secciones = [s_ for s_ in SECCIONES if (s_ != SWISS or SWISS_PROFESIONAL in nombres)
+                 and (solo is None or s_ != "Profesionales")
                  and (s_ != "Honorarios VMR" or (hon_vmr is not None and len(hon_vmr)))]
     pro.kpis(st, fac, pag, hoy, hon_vmr)
     seccion = st.segmented_control("Sección", secciones, default="Resumen", key="fm_seccion",
@@ -721,7 +750,7 @@ def render(st: Any, almacen: Almacen, hoy: date | None = None) -> None:
         pro.liquidacion_pdf_boton(st, fac, pag, nombres)
     elif seccion == "Documentos":
         pro.render_documentos(st, almacen, fac, nombres)
-    else:
+    elif solo is None:
         _render_profesionales(st, almacen, prof)
 
 
