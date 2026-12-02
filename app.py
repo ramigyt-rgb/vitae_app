@@ -39,7 +39,7 @@ import streamlit as st  # noqa: E402
 
 from vitae.core.config import LOGO_PATH
 from vitae.core.movil import instalar_ajustes_moviles
-from vitae.core.navegacion import DENTRO_DE, GRUPOS, ICONO_POR_DEFECTO
+from vitae.core.navegacion import DENTRO_DE, DENTRO_DE_ADMIN, GRUPOS, ICONO_POR_DEFECTO
 from vitae.core.ui import logo_data_uri
 from vitae.core.tablas import MODULES
 
@@ -130,6 +130,16 @@ def _puede_ver_modulo(module_name: str) -> bool:
         return True  # ante cualquier duda se muestra; el módulo valida el acceso al abrirse
 
 
+def _adentro_para_admin() -> set[str]:
+    """Caja Administración y Caja Quirófano: los administradores las abren dentro de Caja VMR / Caja VM."""
+    try:
+        if not _auth_is_admin():
+            return set()
+    except Exception:
+        return set()
+    return {m for m, caja in DENTRO_DE_ADMIN.items() if _puede_ver_modulo(caja)}
+
+
 def _armar_menu() -> dict[str, list]:
     menu: dict[str, list] = {}
     inicio = []
@@ -160,12 +170,15 @@ def _armar_menu() -> dict[str, list]:
                                          default=falta_inicio)]
         falta_inicio = False
     ubicados: set[str] = set()
+    adentro = _adentro_para_admin()
     for grupo, modulos in GRUPOS:
         paginas = []
         for nombre, icono in modulos:
             if nombre not in MODULES:
                 continue
             ubicados.add(nombre)
+            if nombre in adentro:
+                continue
             if _puede_ver_modulo(nombre):
                 paginas.append(st.Page(_pagina_modulo(nombre), title=nombre, icon=icono,
                                        url_path=_slug(nombre), default=falta_inicio))

@@ -22,8 +22,6 @@ GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
         ("Prácticas VM", ":material/receipt_long:"),
         ("Facturación VMR", ":material/request_quote:"),
         ("Facturación VM", ":material/request_quote:"),
-        ("Proveedores VMR", ":material/account_balance_wallet:"),
-        ("Proveedores VM", ":material/account_balance_wallet:"),
         ("Honorarios médicos", ":material/medical_information:"),
         ("Convenios", ":material/handshake:"),
     ]),
@@ -35,6 +33,8 @@ GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
     ]),
     ("Deudas y pagos", [
         ("Deuda total", ":material/monitoring:"),
+        ("Proveedores VMR", ":material/account_balance_wallet:"),
+        ("Proveedores VM", ":material/account_balance_wallet:"),
         ("Deudas Impositivas VMR", ":material/gavel:"),
         ("Deudas Impositivas VM", ":material/gavel:"),
         ("Planes de pagos y préstamos", ":material/credit_score:"),
@@ -64,6 +64,9 @@ GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
 ICONO_POR_DEFECTO = ":material/folder:"
 # Módulos que viven dentro de otro (no van en el menú): Banco Macro VMR es una pestaña de Caja VMR (dic-2026)
 DENTRO_DE = {"Banco Macro VMR": "Caja VMR", "Banco Galicia VM": "Caja VM"}
+# Para los administradores viven dentro de su caja (pestaña); quien no es administrador (paoa, Germán) las sigue
+# viendo solas en el menú (Ramiro, dic-2026)
+DENTRO_DE_ADMIN = {"Caja Administración": "Caja VMR", "Caja Quirófano": "Caja VM"}
 
 
 def grupo_de(modulo: str) -> str | None:
