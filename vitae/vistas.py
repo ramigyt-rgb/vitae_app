@@ -242,8 +242,14 @@ def _renombrar(v: str, mapa: dict[str, str]) -> str:
     return v
 
 
+# Facturación Médicos se habilita a mano en Configuración → Permisos (Ramiro, dic-2026); ni los administradores la
+# tienen sin que se la den, y no entra en las plantillas de los perfiles.
+PERMISO_FACTURACION_MEDICOS = "facturacion_medicos"
+
+
 def _es_permiso(v: str) -> bool:
-    return v.startswith(("mod::", "fn::", "v::")) or v in {"dashboard_global", "configuracion"}
+    return (v.startswith(("mod::", "fn::", "v::"))
+            or v in {"dashboard_global", "configuracion", PERMISO_FACTURACION_MEDICOS})
 
 
 def _migrar_permisos(valores: list[str]) -> list[str]:
@@ -389,6 +395,7 @@ def _auth_permission_catalog() -> dict[str, str]:
     for module_name in MODULES.keys():
         catalog[f"mod::{module_name}"] = str(module_name)
     catalog.update(_PERMISOS_SECCION)
+    catalog[PERMISO_FACTURACION_MEDICOS] = "Facturación Médicos"
     return catalog
 
 
@@ -399,7 +406,7 @@ def _auth_all_permissions() -> list[str]:
 def _auth_role_permissions(role: str) -> list[str]:
     role_norm = str(role or "").strip().lower()
     catalog = _auth_permission_catalog()
-    all_perms = list(catalog.keys())
+    all_perms = [p for p in catalog.keys() if p != PERMISO_FACTURACION_MEDICOS]  # se da a mano, nunca por perfil
     if role_norm == "administrador":
         return all_perms
     if role_norm == "gine vitae · formularios":
@@ -1378,6 +1385,8 @@ def _auth_render_permissions_management() -> None:
         if permission.startswith("sec::"):
             module = permission.split("::")[1]
             company = str(MODULES.get(module, {}).get("empresa", "—"))
+        elif permission == PERMISO_FACTURACION_MEDICOS:
+            company = "Profesionales"
         elif not permission.startswith("mod::"):
             company = "Sistema"
         else:
@@ -2122,9 +2131,10 @@ def render_pacientes_pagina() -> None:
     _pacientes.render_pacientes(almacen)
 
 
-# Facturación Médicos (lo que Ramiro factura a cada profesional): sólo los usuarios exactos del secreto
-# FACTURACION_MEDICOS_USUARIOS (por defecto rchar). Es información del profesional, aparte de Vitae: no está en
-# MODULES, ni en el Panel general, ni en la IA, ni en los permisos de los demás.
+# Facturación Médicos (lo que Ramiro factura a cada profesional): los usuarios exactos del secreto
+# FACTURACION_MEDICOS_USUARIOS (por defecto rchar) y, desde dic-2026, quien tenga el permiso «Facturación Médicos»
+# dado a mano en Configuración → Permisos (ni los administradores lo tienen solos). Es información del profesional,
+# aparte de Vitae: no está en MODULES, ni en el Panel general, ni en la IA.
 CRIO_USUARIOS_POR_DEFECTO = "paoa"
 
 
@@ -2163,7 +2173,9 @@ def _auth_ve_facturacion_medicos(user: dict[str, Any] | None = None) -> bool:
     except Exception:
         lista = FACTURACION_MEDICOS_USUARIOS_POR_DEFECTO
     habilitados = {u.strip().lower() for u in lista.split(",") if u.strip()}
-    return str(user.get("usuario") or "").strip().lower() in habilitados
+    if str(user.get("usuario") or "").strip().lower() in habilitados:
+        return True
+    return PERMISO_FACTURACION_MEDICOS in set(_auth_unpack(user.get("permisos", "")))  # dado a mano, no por ser admin
 
 
 def render_facturacion_medicos_pagina() -> None:
