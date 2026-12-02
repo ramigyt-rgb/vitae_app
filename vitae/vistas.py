@@ -490,6 +490,8 @@ _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formular
                         "farmacia_proveedores": "Farmacia", "farmacia_pedidos_datos": "Farmacia",
                         "caja_vmr_frascos": "Caja VMR",
                         "banco_macro_cobros": "Banco Macro VMR",
+                        "banco_galicia_cobros": "Banco Galicia VM", "banco_galicia_pagos": "Banco Galicia VM",
+                        "caja_vm_pases": "Caja VM",
                         "cuenta_corriente_vm_pagos": "Proveedores VM",
                         "foja_hojas": "Foja Quirúrgica", "foja_profesionales": "Foja Quirúrgica",
                         "foja_historial": "Foja Quirúrgica",

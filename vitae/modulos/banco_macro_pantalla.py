@@ -1,4 +1,5 @@
-"""Pantalla de Banco Macro VMR (la lógica está en ``banco_macro.py``)."""
+"""Pantalla de un banco con extracto: Banco Macro VMR y Banco Galicia VM (la lógica está en ``banco_macro.py`` y,
+lo propio del Galicia, en ``banco_galicia.py``). ``cuenta`` dice qué banco es (pestañas, prácticas, ARCA…)."""
 from __future__ import annotations
 
 import json
@@ -12,17 +13,30 @@ from vitae.modulos import banco_macro as bm
 K = "bmacro"
 SECCIONES = ["Resumen", "Análisis", "Movimientos", "Pases con las cajas", "Conciliación", "Cobros de obras sociales",
              "Importar"]
+PAGOS = "Pagos a proveedores"
+
+
+def secciones(cu: bm.Cuenta) -> list[str]:
+    s = list(SECCIONES)
+    if cu.caja == "caja_vm":
+        s[s.index("Pases con las cajas")] = "Pases con la caja"
+    for extra in cu.secciones_extra:
+        s.insert(s.index("Importar"), extra)
+    return s
 _COLOR = {"Sin asociar": "🟡", bm.ASOCIADO: "🟢", bm.REVISADO: "⚪"}
 
 
 def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[str, pd.DataFrame], Any], usuario: str,
-           hoy: date | None = None) -> None:
+           hoy: date | None = None, cuenta: bm.Cuenta | None = None) -> None:
+    cu = cuenta or bm.MACRO
+    K = cu.k
+    SECCIONES = secciones(cu)
     hoy = hoy or date.today()
-    ctx = {"leer": leer, "guardar": guardar, "usuario": usuario, "hoy": hoy}
+    ctx = {"leer": leer, "guardar": guardar, "usuario": usuario, "hoy": hoy, "cu": cu}
     aviso = st.session_state.pop(f"{K}_aviso", None)
     if aviso:
         st.success(aviso)
-    raw = _leer(leer, bm.TABLA)
+    raw = _leer(leer, cu.tabla)
     m = bm.movimientos(raw)
     p = bm.previstos(raw)
     enlaces = bm.conciliar(m, p)
@@ -43,13 +57,17 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
     elif seccion == "Análisis":
         from vitae.modulos import banco_macro_analisis_pantalla as bap
 
-        bap.render(st, m=m, leer=leer, hoy=hoy)
+        bap.render(st, m=m, leer=leer, hoy=hoy, cuenta=cu)
     elif seccion == "Movimientos":
         _movimientos(st, ctx, m, p, enlaces)
-    elif seccion == "Pases con las cajas":
+    elif seccion.startswith("Pases con la"):
         from vitae.modulos import vmr_conjunto as vc
 
-        vc.render_pases(st, leer=leer, guardar=guardar, usuario=usuario)
+        vc.render_pases(st, leer=leer, guardar=guardar, usuario=usuario, cfg=vc.conjunto(cu.caja))
+    elif seccion == PAGOS:
+        from vitae.modulos import banco_galicia_pantalla as bgp
+
+        bgp.render_pagos(st, ctx, m, raw)
     elif seccion == "Conciliación":
         _conciliacion(st, ctx, raw, m, p, enlaces)
     else:
@@ -66,6 +84,7 @@ def _leer(leer: Callable[[str], pd.DataFrame], tabla: str) -> pd.DataFrame | Non
 
 def _guardar(st: Any, ctx: dict[str, Any], pestanas: list[tuple[str, pd.DataFrame | None]], aviso: str,
              ir: str | None = None) -> None:
+    K = ctx["cu"].k
     try:
         for t, df in pestanas:
             if df is not None:
@@ -101,6 +120,7 @@ def _mes_txt(mes: str) -> str:
 # Resumen
 # ---------------------------------------------------------------------------
 def _resumen(st: Any, ctx: dict[str, Any], m: pd.DataFrame, p: pd.DataFrame, enlaces: dict[int, str]) -> None:
+    K, cu = ctx["cu"].k, ctx["cu"]
     saldo, al = bm.saldo_banco_m(m)
     meses = bm.meses(m)
     mes = st.selectbox("Mes", meses, key=f"{K}_mes", format_func=_mes_txt, label_visibility="collapsed")
@@ -123,8 +143,9 @@ def _resumen(st: Any, ctx: dict[str, Any], m: pd.DataFrame, p: pd.DataFrame, enl
         ("Entre cuentas propias", bm.pesos(r["propias_netas"]), "neto del mes", "#8A7F85"),
         ("Pendientes de ver en el banco", str(len(pend)), bm.pesos(float(pend["importe"].abs().sum())) if len(pend) else "",
          "#C9A227" if len(pend) else "#2F7D4F"),
-        ("Cobros de obras sociales", bm.pesos(float(m.loc[(m["rubro"] == bm.R_OS) & (m["fecha"].dt.to_period("M").astype(str)
-                                                                                    == mes), "importe"].sum())),
+        ("Cobros de obras sociales", bm.pesos(float(m.loc[m["rubro"].isin(cu.rubros_cobro) & (m["importe"] > 0)
+                                                          & (m["fecha"].dt.to_period("M").astype(str) == mes),
+                                                          "importe"].sum())),
          _mes_txt(mes), "#3E6FA8"),
     ])
     dias = bm.saldos_diarios(m[m["fecha"].dt.to_period("M").astype(str) == mes])
@@ -157,6 +178,7 @@ def _resumen(st: Any, ctx: dict[str, Any], m: pd.DataFrame, p: pd.DataFrame, enl
 # Movimientos
 # ---------------------------------------------------------------------------
 def _movimientos(st: Any, ctx: dict[str, Any], m: pd.DataFrame, p: pd.DataFrame, enlaces: dict[int, str]) -> None:
+    K = ctx["cu"].k
     c1, c2, c3 = st.columns([1, 1.4, 1.6])
     meses = ["Todos"] + bm.meses(m)
     mes = c1.selectbox("Mes", meses, key=f"{K}_mv_mes", format_func=lambda x: x if x == "Todos" else _mes_txt(x),
@@ -186,7 +208,7 @@ def _movimientos(st: Any, ctx: dict[str, Any], m: pd.DataFrame, p: pd.DataFrame,
     st.dataframe(vista, hide_index=True, use_container_width=True, height=min(80 + 35 * len(vista), 640),
                  column_config=_dinero(st, "Entrada", "Salida", "Saldo"))
     st.download_button("Excel de movimientos", data=bm.excel(m, bm.pendientes(m, p, enlaces)),
-                       file_name=f"banco_macro_vmr_{ctx['hoy']:%Y-%m-%d}.xlsx", icon=":material/download:",
+                       file_name=f"{ctx['cu'].tabla}_{ctx['hoy']:%Y-%m-%d}.xlsx", icon=":material/download:",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key=f"{K}_xls",
                        on_click="ignore")
 
@@ -196,6 +218,7 @@ def _movimientos(st: Any, ctx: dict[str, Any], m: pd.DataFrame, p: pd.DataFrame,
 # ---------------------------------------------------------------------------
 def _conciliacion(st: Any, ctx: dict[str, Any], raw: pd.DataFrame | None, m: pd.DataFrame, p: pd.DataFrame,
                   enlaces: dict[int, str]) -> None:
+    K = ctx["cu"].k
     pend = bm.pendientes(m, p, enlaces)
     _kpis([("Conciliados", str(len(enlaces)), "anotado en la app y visto en el banco", "#2F7D4F"),
            ("Pendientes de ver en el banco", str(len(pend)),
@@ -223,7 +246,7 @@ def _conciliacion(st: Any, ctx: dict[str, Any], raw: pd.DataFrame | None, m: pd.
                             zip(cand["clave"], cand["fecha"], cand["concepto"], cand["importe"])}
                     b = st.selectbox("Movimiento del banco", list(et_b), format_func=et_b.get, key=f"{K}_cm_b")
                     if st.button("Conciliar", type="primary", key=f"{K}_cm_ok", icon=":material/link:"):
-                        _guardar(st, ctx, [(bm.TABLA, bm.marcar_conciliado(raw, int(i), b))], "Conciliado.")
+                        _guardar(st, ctx, [(ctx["cu"].tabla, bm.marcar_conciliado(raw, int(i), b))], "Conciliado.")
     else:
         st.success("Todo lo anotado en la app está en el banco.")
     if enlaces and len(p):
@@ -244,11 +267,12 @@ def _conciliacion(st: Any, ctx: dict[str, Any], raw: pd.DataFrame | None, m: pd.
 def _cobros(st: Any, ctx: dict[str, Any], m: pd.DataFrame) -> None:
     from vitae.modulos import control_facturacion as cf
 
-    leer = ctx["leer"]
-    cobros_raw = _leer(leer, bm.TABLA_COBROS)
-    practicas_raw = _leer(leer, "facturacion_vmr")
+    leer, cu = ctx["leer"], ctx["cu"]
+    K = cu.k
+    cobros_raw = _leer(leer, cu.tabla_cobros)
+    practicas_raw = _leer(leer, cu.practicas)
     d, _ = cf.preparar(practicas_raw, ctx["hoy"]) if isinstance(practicas_raw, pd.DataFrame) else (pd.DataFrame(), {})
-    c = bm.cobros_os(m, cobros_raw)
+    c = bm.cobros_os(m, cobros_raw, cu.rubros_cobro)
     if c.empty:
         st.info("No hay cobros de obras sociales en el extracto.")
         return
@@ -282,18 +306,20 @@ def _asociar(st: Any, ctx: dict[str, Any], d: pd.DataFrame, practicas_raw: pd.Da
              cobros_raw: pd.DataFrame | None, mov: dict[str, Any], cobro: pd.Series) -> None:
     import hashlib
 
-    k = f"{K}_as_{hashlib.md5(cobro['clave'].encode()).hexdigest()[:10]}"
+    cu = ctx["cu"]
+    pr = f"Prácticas {cu.empresa}"
+    k = f"{cu.k}_as_{hashlib.md5(cobro['clave'].encode()).hexdigest()[:10]}"
     st.markdown(f"**{cobro['pagador']}** · CUIT {cobro['cuit'] or '—'} · {cobro['fecha']:%d/%m/%Y} · "
                 f"**{bm.pesos(cobro['importe'])}**")
     oss = bm.obras_sociales_practicas(d)
-    sug = bm.sugerir_obra_social(cobro["pagador"], cobro["cuit"], d, cobros_raw, _leer(ctx["leer"], "arca_vmr"))
+    sug = bm.sugerir_obra_social(cobro["pagador"], cobro["cuit"], d, cobros_raw, _leer(ctx["leer"], cu.arca))
     if not oss:
-        st.info("No hay facturas en Prácticas VMR.")
+        st.info(f"No hay facturas en {pr}.")
         return
-    os_ = st.selectbox("Obra social en Prácticas VMR", oss, index=oss.index(sug) if sug in oss else 0, key=f"{k}_os")
+    os_ = st.selectbox(f"Obra social en {pr}", oss, index=oss.index(sug) if sug in oss else 0, key=f"{k}_os")
     f = bm.facturas_pendientes(d, os_, cobro["fecha"])
     if f.empty:
-        st.info(f"{os_} no tiene facturas con saldo en Prácticas VMR.")
+        st.info(f"{os_} no tiene facturas con saldo en {pr}.")
     else:
         elegidas = set(bm.sugerir_facturas(f, float(cobro["importe"])))
         base = pd.DataFrame({"Incluir": f["numero"].isin(elegidas), "Factura": f["numero"],
@@ -320,20 +346,22 @@ def _asociar(st: Any, ctx: dict[str, Any], d: pd.DataFrame, practicas_raw: pd.Da
             if err:
                 st.error(err)
                 return
-            _guardar(st, ctx, [("facturacion_vmr", nueva), (bm.TABLA_COBROS, cb)],
-                     f"Cobro de {os_}: {len(el)} factura(s) marcadas cobradas en Prácticas VMR.")
-    with st.expander("No es de facturas de Prácticas VMR"):
+            _guardar(st, ctx, [(cu.practicas, nueva), (cu.tabla_cobros, cb)],
+                     f"Cobro de {os_}: {len(el)} factura(s) marcadas cobradas en {pr}.")
+    with st.expander(f"No es de facturas de {pr}"):
         motivo = st.text_input("Qué es", key=f"{k}_mot")
         if st.button("Marcar revisado", key=f"{k}_rev"):
             cb, err = bm.revisar_sin_facturas(cobros_raw, mov, os_, motivo, usuario=ctx["usuario"])
             if err:
                 st.error(err)
                 return
-            _guardar(st, ctx, [(bm.TABLA_COBROS, cb)], "Cobro revisado.")
+            _guardar(st, ctx, [(cu.tabla_cobros, cb)], "Cobro revisado.")
 
 
 def _asociado(st: Any, ctx: dict[str, Any], practicas_raw: pd.DataFrame | None, cobros_raw: pd.DataFrame | None,
               cobro: pd.Series) -> None:
+    cu = ctx["cu"]
+    K = cu.k
     st.markdown(f"**{cobro['pagador']}** · {cobro['fecha']:%d/%m/%Y} · **{bm.pesos(cobro['importe'])}** · "
                 f"{cobro['estado']} · {cobro['obra_social']}")
     try:
@@ -352,9 +380,9 @@ def _asociado(st: Any, ctx: dict[str, Any], practicas_raw: pd.DataFrame | None, 
         if err:
             st.error(err)
             return
-        pest = [(bm.TABLA_COBROS, cb)]
+        pest = [(cu.tabla_cobros, cb)]
         if cobro["estado"] == bm.ASOCIADO:
-            pest.insert(0, ("facturacion_vmr", nueva))
+            pest.insert(0, (cu.practicas, nueva))
         _guardar(st, ctx, pest, "Asociación deshecha: las facturas volvieron a como estaban.")
 
 
@@ -362,11 +390,12 @@ def _asociado(st: Any, ctx: dict[str, Any], practicas_raw: pd.DataFrame | None, 
 # Importar
 # ---------------------------------------------------------------------------
 def _importar(st: Any, ctx: dict[str, Any], raw: pd.DataFrame | None) -> None:
-    archivo = st.file_uploader("Extracto del Banco Macro (Últimos Movimientos)", type=["xls", "xlsx", "csv", "pdf"],
-                               key=f"{K}_up_{st.session_state.get(f'{K}_upv', 0)}")
+    cu = ctx["cu"]
+    K = cu.k
+    archivo = st.file_uploader(cu.archivo, type=list(cu.tipos), key=f"{K}_up_{st.session_state.get(f'{K}_upv', 0)}")
     if archivo is None:
         return
-    leido = bm.leer_extracto(archivo.name, archivo.getvalue())
+    leido = cu.lector(archivo.name, archivo.getvalue())
     if leido["error"]:
         st.error(leido["error"])
         return
@@ -376,15 +405,18 @@ def _importar(st: Any, ctx: dict[str, Any], raw: pd.DataFrame | None) -> None:
     try:
         from vitae.modulos import arca as ar
 
-        cuit_vmr = ar.cuit_de(_leer(ctx["leer"], "arca_vmr"))
+        cuit_emp = ar.cuit_de(_leer(ctx["leer"], cu.arca))
     except Exception:
-        cuit_vmr = ""
-    if cuit_vmr and leido["cuit_empresa"] and leido["cuit_empresa"] != cuit_vmr:
-        st.error(f"El extracto es de {leido['empresa']} ({leido['cuit_empresa']}), no de VMR.")
+        cuit_emp = ""
+    if cuit_emp and leido["cuit_empresa"] and leido["cuit_empresa"] != cuit_emp:
+        st.error(f"El extracto es de {leido['empresa']} ({leido['cuit_empresa']}), no de {cu.empresa}.")
         return
     plan = bm.plan_importacion(raw, leido)
     st.markdown(f"**{leido['empresa'] or 'Cuenta'}** · cuenta {leido['cuenta']} · {leido['moneda'].lower()} · del "
                 f"{plan['desde']:%d/%m/%Y} al {plan['hasta']:%d/%m/%Y} · saldo {bm.pesos(plan['saldo_final'])}")
+    if leido.get("anteriores"):
+        st.caption(f"{leido['anteriores']} movimientos del archivo son anteriores al {cu.desde:%d/%m/%Y}: no se importan "
+                   "(hasta esa fecha queda lo cargado a mano).")
     _kpis([("Movimientos en el archivo", str(len(leido["movimientos"])), "", "#8A7F85"),
            ("Nuevos", str(len(plan["nuevos"])), "", "#2F7D4F"),
            ("Ya estaban", str(plan["repetidos"]), "", "#8A7F85")])
@@ -404,6 +436,6 @@ def _importar(st: Any, ctx: dict[str, Any], raw: pd.DataFrame | None) -> None:
                  hide_index=True, use_container_width=True, column_config=_dinero(st, "Importe", "Saldo"))
     if st.button(f"Importar {len(n)} movimientos", type="primary", key=f"{K}_imp", icon=":material/upload:",
                  use_container_width=True):
-        nuevo, cant = bm.importar(raw, leido, usuario=ctx["usuario"])
+        nuevo, cant = (cu.importador or bm.importar)(raw, leido, usuario=ctx["usuario"])
         st.session_state[f"{K}_upv"] = st.session_state.get(f"{K}_upv", 0) + 1
-        _guardar(st, ctx, [(bm.TABLA, nuevo)], f"Extracto importado: {len(n)} movimientos nuevos.", ir="Resumen")
+        _guardar(st, ctx, [(cu.tabla, nuevo)], f"Extracto importado: {len(n)} movimientos nuevos.", ir="Resumen")

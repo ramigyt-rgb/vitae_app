@@ -32,7 +32,6 @@ GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
         ("Caja Administración", ":material/payments:"),
         ("Caja VM", ":material/point_of_sale:"),
         ("Caja Quirófano", ":material/payments:"),
-        ("Banco Galicia VM", ":material/account_balance:"),
     ]),
     ("Deudas y pagos", [
         ("Deuda total", ":material/monitoring:"),
@@ -64,7 +63,7 @@ GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
 
 ICONO_POR_DEFECTO = ":material/folder:"
 # Módulos que viven dentro de otro (no van en el menú): Banco Macro VMR es una pestaña de Caja VMR (dic-2026)
-DENTRO_DE = {"Banco Macro VMR": "Caja VMR"}
+DENTRO_DE = {"Banco Macro VMR": "Caja VMR", "Banco Galicia VM": "Caja VM"}
 
 
 def grupo_de(modulo: str) -> str | None:

@@ -113,7 +113,7 @@ def _pagina_modulo(module_name: str):
 
 
 def _puede_ver_modulo(module_name: str) -> bool:
-    if module_name in ("Presupuestos VM", "Banco Macro VMR"):  # sólo administradores
+    if module_name in ("Presupuestos VM", "Banco Macro VMR", "Banco Galicia VM"):  # sólo administradores
         try:
             return bool(_auth_is_admin())
         except Exception:

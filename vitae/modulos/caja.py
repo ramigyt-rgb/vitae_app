@@ -241,9 +241,10 @@ def preparar(raw: pd.DataFrame | None, *, dolar_por_texto: bool = False) -> pd.D
     Banco con extracto importado (columna ``fuente`` = «Extracto», Banco Macro VMR): el extracto manda, se cuentan
     sólo sus filas; lo que anotó la app queda como previsto para conciliar (``banco_macro.previstos``)."""
     if isinstance(raw, pd.DataFrame) and not raw.empty and "fuente" in raw.columns:
-        del_extracto = raw["fuente"].map(_texto).str.strip().str.lower().eq("extracto")
-        if del_extracto.any():
-            raw = raw[del_extracto]
+        fuente = raw["fuente"].map(_texto).str.strip().str.lower()
+        del_extracto = fuente.eq("extracto")
+        if del_extracto.any():  # lo «Anterior» = cargado a mano antes de que mande el extracto (Banco Galicia VM)
+            raw = raw[del_extracto | fuente.eq("anterior")]
     if raw is None or not isinstance(raw, pd.DataFrame) or raw.empty:
         return pd.DataFrame(columns=["_fecha", "_mes", "_concepto", "_entrada", "_salida", "_moneda", "_rubro",
                                      "_quien", "_obs", "_medio", "_inicial", "_orden", "_cuenta", "_frasco",
@@ -1616,6 +1617,42 @@ def _acciones_fondo(raw: pd.DataFrame, d: pd.DataFrame, metas: pd.DataFrame | No
             guardar(nuevo, msg, mes_ir)
 
 
+def _total_con_banco(d: pd.DataFrame, raw: pd.DataFrame, *, tabla: str, nombre: str, total_v: str, k: str,
+                     leer: Callable[[str], Any], cfg: Any, selector: Callable[..., str] | None = None) -> None:
+    """Total de la empresa con una sola caja (Caja VM) y su banco: saldo de todo junto, cómo se reparte, pases para
+    confirmar y el análisis de todo junto (ingresos por origen, egresos por destino)."""
+    from vitae.modulos import vmr_conjunto as vc
+
+    cajas = cajas_internas(tabla)
+    m = vc.leer_banco(leer, cfg)
+    pases = vc.vinculadas(raw)
+    lista = sorted(set(meses(d)) - {SIN_FECHA} | ({vc._mes(f) for f in m["fecha"]} if len(m) else set())
+                   | {str(pd.Period(date.today(), freq="M"))}, reverse=True)
+    mes = st.selectbox("Mes", lista, key=f"{k}tot_mes", format_func=nombre_mes)
+    r = vc.total_vmr(d, m, mes, cajas, pases)
+    tarjetas_kpi([
+        ("Saldo inicial", pesos(r["inicial"]), f"1/{int(mes[5:])}/{mes[:4]}", "#8A7F85"),
+        ("Entradas", pesos(r["entradas"]), nombre_mes(mes), "#2F7D4F"),
+        ("Salidas", pesos(r["salidas"]), f"{r['movimientos']} movimientos", "#A33B4C"),
+        ("Saldo", pesos(r["saldo"]), f"{nombre} + {cfg.banco}", "#8C2853"),
+    ])
+    try:
+        pend = len(vc.candidatos(m, raw, leer(cfg.tabla_pases)))
+    except Exception:
+        pend = 0
+    dist = distribucion_html(d, mes, tabla, cajas, total_v, None, otro_saldo=r["banco"]["saldo"])
+    dist = dist.replace(f"</i>{EFECTIVO}<em>", f"</i>{html.escape(nombre)}<em>")  # una sola caja: se llama como el módulo
+    st.markdown(vc.con_banco_html(dist, r["banco"], r["cajas"]["saldo"], pend, total_v, cfg), unsafe_allow_html=True)
+    if pend:
+        st.markdown(f'<div class="cj-aviso">{pend} movimiento(s) del banco pueden ser pases con {nombre}: '
+                    f'confirmalos en {cfg.banco} → «Pases con la caja».</div>', unsafe_allow_html=True)
+    if not len(m):
+        st.markdown(f'<div class="cj-aviso">Todavía no se importó el extracto del {cfg.banco}: importalo en '
+                    f'{cfg.banco} → «Importar».</div>', unsafe_allow_html=True)
+    with st.expander(f"Análisis {cfg.empresa}", icon=":material/insights:"):
+        vc.render_analisis(st, leer=leer, d=d, cajas=cajas, k=f"{k}tot_", raw_caja=raw, cfg=cfg)
+
+
 def render_caja(
     raw_original: pd.DataFrame | None,
     *,
@@ -1691,6 +1728,24 @@ def render_caja(
 
         bmp.render(st, leer=leer, guardar=guardar_tabla, usuario=usuario)
         return
+    # Caja VM con el Banco Galicia VM adentro (sólo administradores, dic-2026): Total VM / Caja VM / Banco Galicia
+    if tabla in vc.CONJUNTOS and not multi and es_admin and leer is not None and guardar_tabla is not None:
+        cfg = vc.conjunto(tabla)
+        opciones_vm = [total_v, nombre, cfg.banco]
+        if st.session_state.get(f"{k}cuenta_vm") not in opciones_vm + [None]:
+            st.session_state[f"{k}cuenta_vm"] = total_v
+        cuenta_vm = st.segmented_control("Cuenta", opciones_vm, default=total_v, key=f"{k}cuenta_vm",
+                                         label_visibility="collapsed") or total_v
+        if cuenta_vm == cfg.banco:
+            from vitae.modulos import banco_galicia as bg
+            from vitae.modulos import banco_macro_pantalla as bmp
+
+            bmp.render(st, leer=leer, guardar=guardar_tabla, usuario=usuario, cuenta=bg.GALICIA)
+            return
+        if cuenta_vm == total_v:
+            _total_con_banco(d, raw, tabla=tabla, nombre=nombre, total_v=total_v, k=k, leer=leer, cfg=cfg,
+                             selector=selector)
+            return
     es_total = multi and vista == total_v
     m_banco = vc.leer_banco(leer) if (con_banco and es_total) else None
     pases_b = vc.vinculadas(raw) if m_banco is not None else set()
