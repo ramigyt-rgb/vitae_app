@@ -906,6 +906,7 @@ def excel_caja(d: pd.DataFrame, meses_sel: list[str], titulo: str,
 # ---------------------------------------------------------------------------
 # Vista
 # ---------------------------------------------------------------------------
+SIMBOLO = {"USD": "US$", "ARS": "$"}
 COLOR_CAJA = {EFECTIVO: "#8C2853", MERCADO_PAGO: "#009EE3", MEDICACION: "#3E8E5E", EMERGENCIA: "#B7791F"}
 
 
@@ -926,8 +927,41 @@ def normalizar_metas(raw: pd.DataFrame | None) -> pd.DataFrame:
         x[c] = x[c].map(lambda v: _texto(v).strip())
     x["caja"] = x["caja"].map(lambda v: normalizar_cuenta(v) if v else EMERGENCIA)
     x["frasco"] = x["frasco"].map(normalizar_frasco)
-    x["moneda"] = x["moneda"].where(x["moneda"] != "", "ARS")
+    x["moneda"] = [_moneda_meta(m, c) for m, c in zip(x["moneda"], x["caja"])]
     return x[x["frasco"] != ""].drop_duplicates(["caja", "frasco", "moneda"], keep="last").reset_index(drop=True)
+
+
+def _moneda_meta(valor: Any, caja: str) -> str:
+    """Moneda de un frasco cargado a mano. Los del Fondo de emergencia son en dólares si no dice otra cosa."""
+    t = _sin_acentos(valor).upper().replace("U$S", "USD").replace("US$", "USD")
+    if "USD" in t or "DOLAR" in t:
+        return "USD"
+    if "ARS" in t or "PESO" in t or t == "$":
+        return "ARS"
+    return "USD" if caja == EMERGENCIA else "ARS"
+
+
+# Los frascos del fondo se cargaron primero en pesos; lo que hay que devolver a los inversores es en dólares
+# (Ramiro, dic-2026). Sólo se pasan los cargados antes de este cambio y sin plata en pesos.
+CORTE_FONDO_USD = "2026-12-03"
+
+
+def metas_fondo_a_dolares(metas: pd.DataFrame | None, d: pd.DataFrame, tabla: str,
+                          caja: str = EMERGENCIA) -> tuple[pd.DataFrame, bool]:
+    """Pasa a dólares los frascos del fondo cargados en pesos antes del cambio. → (metas, ¿cambió algo?)."""
+    m = normalizar_metas(metas)
+    if m.empty:
+        return m, False
+    con_pesos = set(frascos(d, caja, tabla, moneda="ARS")) if not d.empty else set()
+    if not d.empty:
+        x = de_caja(d, caja)
+        con_pesos |= set(x.loc[(x["_frasco"] != "") & (x["_moneda"] == "ARS"), "_frasco"])
+    viejos = (m["caja"] == caja) & (m["moneda"] == "ARS") & (m["actualizado_el"].str[:10] < CORTE_FONDO_USD) \
+        & (~m["frasco"].isin(con_pesos))
+    if not viejos.any():
+        return m, False
+    m.loc[viejos, "moneda"] = "USD"
+    return m.drop_duplicates(["caja", "frasco", "moneda"], keep="last").reset_index(drop=True), True
 
 
 def avance_frascos(d: pd.DataFrame, metas: pd.DataFrame | None, tabla: str, caja: str = EMERGENCIA,
@@ -950,16 +984,19 @@ def avance_frascos(d: pd.DataFrame, metas: pd.DataFrame | None, tabla: str, caja
 
 
 def aplicar_metas(metas: pd.DataFrame | None, editado: pd.DataFrame, *, caja: str, usuario: str, ahora: str,
-                  moneda: str = "ARS") -> tuple[pd.DataFrame, str]:
-    """Frascos cargados a mano (frasco, nota, a devolver) de una caja. → (pestaña completa, error)."""
+                  moneda: str | None = "ARS") -> tuple[pd.DataFrame, str]:
+    """Frascos cargados a mano (frasco, nota, a devolver) de una caja. → (pestaña completa, error).
+    Con ``moneda=None`` cada fila trae su «Moneda» y se reemplazan todos los frascos de la caja."""
     m = normalizar_metas(metas)
-    otras = m[~((m["caja"] == caja) & (m["moneda"] == moneda))]
-    previas = {r["frasco"]: r for r in m.to_dict("records") if r["caja"] == caja and r["moneda"] == moneda}
+    otras = m[~((m["caja"] == caja) & ((m["moneda"] == moneda) if moneda else True))]
+    previas = {(r["frasco"], r["moneda"]): r for r in m.to_dict("records")
+               if r["caja"] == caja and (moneda is None or r["moneda"] == moneda)}
     filas, vistos = [], set()
     for r in editado.to_dict("records"):
         f = normalizar_frasco(r.get("Frasco"))
         if not f:
             continue
+        mon = moneda or _moneda_meta(r.get("Moneda") if isinstance(r.get("Moneda"), str) else "", caja)
         if f.lower() in vistos:
             return m, f"El frasco «{f}» está dos veces."
         vistos.add(f.lower())
@@ -969,39 +1006,57 @@ def aplicar_metas(metas: pd.DataFrame | None, editado: pd.DataFrame, *, caja: st
             return m, f"«{f}»: el monto no puede ser negativo."
         nota = "" if r.get("Nota") is None or (isinstance(r.get("Nota"), float) and r.get("Nota") != r.get("Nota")) \
             else str(r.get("Nota")).strip()
-        fila = {"caja": caja, "frasco": f, "a_devolver": f"{monto:.2f}" if monto else "", "moneda": moneda,
+        fila = {"caja": caja, "frasco": f, "a_devolver": f"{monto:.2f}" if monto else "", "moneda": mon,
                 "nota": nota, "actualizado_por": usuario, "actualizado_el": ahora}
-        p = previas.get(f)
+        p = previas.get((f, mon))
         if p is not None and (p["a_devolver"], p["nota"]) == (fila["a_devolver"], fila["nota"]):
             fila["actualizado_por"], fila["actualizado_el"] = p["actualizado_por"], p["actualizado_el"]
         filas.append(fila)
     return pd.concat([otras, pd.DataFrame(filas, columns=COLS_METAS)], ignore_index=True)[COLS_METAS], ""
 
 
-def fondo_html(d: pd.DataFrame, metas: pd.DataFrame | None, tabla: str, mes: str, saldo_fondo: float,
+def fondo_html(d: pd.DataFrame, metas: pd.DataFrame | None, tabla: str, mes: str, saldo_fondo: float | None = None,
                caja: str = EMERGENCIA) -> str:
-    """El fondo: cuánto hay, cuánto está sin asignar y cada frasco con lo acumulado contra lo que hay que devolver."""
-    av = avance_frascos(d, metas, tabla, caja, _hasta_mes(mes))
-    asignado = float(av["acumulado"].sum()) if len(av) else 0.0
-    devolver = float(av["a_devolver"].sum()) if len(av) else 0.0
-    cab = [f'<div class="cj-fr disp"><span>En el fondo</span><b>{pesos(saldo_fondo)}</b></div>',
-           f'<div class="cj-fr disp"><span>Sin asignar</span><b>{pesos(saldo_fondo - asignado)}</b></div>']
-    if devolver:
-        cab.append(f'<div class="cj-fr disp"><span>A devolver</span><b>{pesos(devolver)}</b></div>')
-        cab.append(f'<div class="cj-fr disp"><span>Falta juntar</span><b>{pesos(float(av["falta"].sum()))}</b></div>')
-    tarjetas = []
-    for r in av.to_dict("records"):
-        pct = r["avance"]
-        barra = (f'<div class="cj-obj-barra"><i style="width:{pct:.1f}%"></i></div>'
-                 f'<div class="cj-obj-pie"><span>{pct:.0f}%</span><span>de {pesos(r["a_devolver"])}</span></div>'
-                 if pct is not None else "")
-        falta = f'<div class="cj-obj-falta">Falta {pesos(r["falta"])}</div>' if r["falta"] > 0.004 else (
-            '<div class="cj-obj-falta ok">Completo</div>' if pct is not None else "")
-        nota = f'<small>{html.escape(r["nota"])}</small>' if r["nota"] else ""
-        tarjetas.append(f'<div class="cj-obj"><div class="t">{html.escape(r["frasco"])}{nota}</div>'
-                        f'<div class="v">{pesos(r["acumulado"])}</div>{barra}{falta}</div>')
-    return (f'<div class="cj-frascos">{"".join(cab)}</div>'
-            + (f'<div class="cj-objs">{"".join(tarjetas)}</div>' if tarjetas else ""))
+    """El fondo: cuánto hay, cuánto está sin asignar y cada frasco con lo acumulado contra lo que hay que devolver.
+    Pesos y dólares por separado (nunca sumados); primero los dólares, que es en lo que se devuelve."""
+    hasta = _hasta_mes(mes)
+    bloques = []
+    for moneda in ("USD", "ARS"):
+        av = avance_frascos(d, metas, tabla, caja, hasta, moneda)
+        if moneda == "ARS" and saldo_fondo is not None:
+            saldo = float(saldo_fondo)
+        else:
+            saldo = resumen_caja(d, mes, moneda, caja)["saldo"] if not d.empty else 0.0
+        bloques.append((moneda, av, saldo))
+    con_algo = [b for b in bloques if len(b[1]) or abs(b[2]) > 0.004]
+    if not con_algo:
+        con_algo = [b for b in bloques if b[0] == "ARS"]
+    partes = []
+    for moneda, av, saldo in con_algo:
+        def plata(v: float) -> str:
+            return dinero(v, moneda)
+
+        asignado = float(av["acumulado"].sum()) if len(av) else 0.0
+        devolver = float(av["a_devolver"].sum()) if len(av) else 0.0
+        cab = [f'<div class="cj-fr disp"><span>En el fondo</span><b>{plata(saldo)}</b></div>',
+               f'<div class="cj-fr disp"><span>Sin asignar</span><b>{plata(saldo - asignado)}</b></div>']
+        if devolver:
+            cab.append(f'<div class="cj-fr disp"><span>A devolver</span><b>{plata(devolver)}</b></div>')
+            cab.append(f'<div class="cj-fr disp"><span>Falta juntar</span><b>{plata(float(av["falta"].sum()))}</b></div>')
+        tarjetas = []
+        for r in av.to_dict("records"):
+            pct = r["avance"]
+            barra = (f'<div class="cj-obj-barra"><i style="width:{pct:.1f}%"></i></div>'
+                     f'<div class="cj-obj-pie"><span>{pct:.0f}%</span><span>de {plata(r["a_devolver"])}</span></div>'
+                     if pct is not None else "")
+            falta = f'<div class="cj-obj-falta">Falta {plata(r["falta"])}</div>' if r["falta"] > 0.004 else (
+                '<div class="cj-obj-falta ok">Completo</div>' if pct is not None else "")
+            nota = f'<small>{html.escape(r["nota"])}</small>' if r["nota"] else ""
+            tarjetas.append(f'<div class="cj-obj"><div class="t">{html.escape(r["frasco"])}{nota}</div>'
+                            f'<div class="v">{plata(r["acumulado"])}</div>{barra}{falta}</div>')
+        partes.append(f'<div class="cj-frascos">{"".join(cab)}</div>'
+                      + (f'<div class="cj-objs">{"".join(tarjetas)}</div>' if tarjetas else ""))
+    return "".join(partes)
 
 
 def _hasta_mes(mes: str) -> pd.Timestamp:
@@ -1063,6 +1118,13 @@ def distribucion_html(d: pd.DataFrame, mes: str, tabla: str, cajas: list[str], t
             if fr_u:
                 lineas.append(f'<div><span>Disponible</span><b>{dinero(u["saldo"] - sum(fr_u.values()), "USD")}</b></div>')
                 lineas += [f'<div><span>{html.escape(f)}</span><b>{dinero(v, "USD")}</b></div>' for f, v in fr_u.items()]
+            if c == EMERGENCIA:
+                av_u = avance_frascos(d, metas, tabla, c, hasta, "USD")
+                if len(av_u) and av_u["a_devolver"].sum() > 0:
+                    lineas.append(f'<div class="sep"><span>A devolver</span>'
+                                  f'<b>{dinero(float(av_u["a_devolver"].sum()), "USD")}</b></div>')
+                    lineas.append(f'<div><span>Falta juntar</span>'
+                                  f'<b class="s">{dinero(float(av_u["falta"].sum()), "USD")}</b></div>')
         tarjetas.append(
             f'<div class="cj-caja" style="border-top-color:{color}"><div class="n"><i style="background:{color}"></i>'
             f'{html.escape(c)}<em>{pct:.0f}%</em></div><div class="v">{pesos(r["saldo"])}</div>{dolares}'
@@ -1329,22 +1391,30 @@ def mostrar_planilla(d: pd.DataFrame, mes: str, moneda: str = "ARS", *, tabla: s
 def _editar_frascos_fondo(d: pd.DataFrame, metas: pd.DataFrame | None, tabla: str, k: str, version: int,
                           guardar_metas: Callable[[pd.DataFrame], Any], usuario: str,
                           error: Callable[[str, Exception], None]) -> None:
-    """Frascos del fondo cargados a mano: nombre, nota y cuánto hay que devolver."""
-    av = avance_frascos(d, metas, tabla, EMERGENCIA)
-    base = pd.DataFrame({"Frasco": av["frasco"].astype(str), "Nota": av["nota"].astype(str),
-                         "A devolver": av["a_devolver"].astype(float).where(av["a_devolver"] > 0)},
-                        columns=["Frasco", "Nota", "A devolver"])
+    """Frascos del fondo cargados a mano: nombre, moneda, nota y cuánto hay que devolver."""
+    partes = []
+    for mon in ("USD", "ARS"):
+        av = avance_frascos(d, metas, tabla, EMERGENCIA, moneda=mon)
+        partes.append(pd.DataFrame({"Frasco": av["frasco"].astype(str), "Moneda": SIMBOLO[mon],
+                                    "Nota": av["nota"].astype(str),
+                                    "A devolver": av["a_devolver"].astype(float).where(av["a_devolver"] > 0)},
+                                   columns=["Frasco", "Moneda", "Nota", "A devolver"]))
+    base = pd.concat(partes, ignore_index=True)
     with st.expander("Frascos (a quién y cuánto devolver)", icon=":material/savings:", expanded=base.empty):
-        ed = st.data_editor(base.astype({"Frasco": object, "Nota": object}), key=f"{k}metas_{version}", hide_index=True,
-                            num_rows="dynamic", use_container_width=True,
+        ed = st.data_editor(base.astype({"Frasco": object, "Moneda": object, "Nota": object}),
+                            key=f"{k}metas_{version}", hide_index=True, num_rows="dynamic", use_container_width=True,
                             column_config={"Frasco": st.column_config.TextColumn("Frasco", required=True),
+                                           "Moneda": st.column_config.SelectboxColumn(
+                                               "Moneda", options=list(SIMBOLO.values()), default=SIMBOLO["USD"],
+                                               required=True),
                                            "Nota": st.column_config.TextColumn("Nota"),
                                            "A devolver": st.column_config.NumberColumn("A devolver", min_value=0.0,
                                                                                        step=1000.0, format="localized")})
         if st.button("Guardar frascos", key=f"{k}metas_ok_{version}", type="primary", icon=":material/save:"):
             from vitae.core import fecha as _fx
 
-            nuevo, err = aplicar_metas(metas, ed, caja=EMERGENCIA, usuario=usuario, ahora=_fx.sello())
+            ed = ed.assign(Moneda=ed["Moneda"].map(lambda v: {b: a for a, b in SIMBOLO.items()}.get(v, v)))
+            nuevo, err = aplicar_metas(metas, ed, caja=EMERGENCIA, usuario=usuario, ahora=_fx.sello(), moneda=None)
             if err:
                 st.error(err)
                 return
@@ -1392,7 +1462,11 @@ def _acciones_fondo(raw: pd.DataFrame, d: pd.DataFrame, metas: pd.DataFrame | No
         accion = st.segmented_control("Qué querés hacer", ACCIONES_FONDO, default=ACCIONES_FONDO[0],
                                       key=f"{k}fondo_accion") or ACCIONES_FONDO[0]
         c1, c2, c3 = st.columns([1, 1, 1])
-        moneda = c1.segmented_control("Moneda", MONEDAS, default="ARS", key=f"{k}fondo_mon_{version}") or "ARS"
+        m_fondo = normalizar_metas(metas)
+        en_usd = abs(saldo_hoy(de_caja(d, EMERGENCIA), "USD")) > 0.004 or (
+            (m_fondo["caja"] == EMERGENCIA) & (m_fondo["moneda"] == "USD")).any()
+        moneda = c1.segmented_control("Moneda", MONEDAS, default="USD" if en_usd else "ARS",
+                                      format_func=lambda m: SIMBOLO[m], key=f"{k}fondo_mon_{version}") or "ARS"
         importe = c2.number_input(f"Importe ({'US$' if moneda == 'USD' else '$'})", min_value=0.0, step=1000.0,
                                   format="%.2f", key=f"{k}fondo_imp_{version}")
         fecha_ = c3.date_input("Fecha", value=date.today(), format="DD/MM/YYYY", key=f"{k}fondo_fecha_{version}")
@@ -1415,9 +1489,11 @@ def _acciones_fondo(raw: pd.DataFrame, d: pd.DataFrame, metas: pd.DataFrame | No
             listo = importe > 0
         elif accion == "Asignar a un frasco":
             if not nombres:
-                st.info("Primero cargá los frascos (a quién y cuánto devolver) acá abajo.")
+                st.info(f"No hay frascos en {'dólares' if moneda == 'USD' else 'pesos'}: cargalos acá abajo, "
+                        "en «Frascos (a quién y cuánto devolver)».")
                 return
             frasco = st.selectbox("Frasco", nombres, key=f"{k}fondo_fr_{version}")
+            st.caption(f"Sin asignar: {dinero(sin_asignar, moneda)}")
             if importe > sin_asignar + 0.004:
                 aviso = f"Sin asignar hay {dinero(sin_asignar, moneda)}."
             listo = importe > 0
@@ -1487,6 +1563,16 @@ def render_caja(
         d["_rubro"] = GENERAL  # en VMR no hay alquileres ni gastos comunes: nada se pinta ni se separa por rubro
     k = f"cj_{tabla}_"
     rev_key = f"{k}rev"
+    if tabla == "caja_vmr" and metas is not None:
+        metas_usd, cambio = metas_fondo_a_dolares(metas, d, tabla)
+        if cambio:  # una sola vez: los frascos de los inversores pasan a dólares
+            metas = metas_usd
+            if guardar_metas is not None:
+                try:
+                    guardar_metas(metas_usd)
+                except Exception as exc:
+                    if type(exc).__name__ in {"RerunException", "StopException"}:
+                        raise
 
     def rev() -> int:
         return int(st.session_state.get(rev_key, 0))
@@ -1571,13 +1657,21 @@ def render_caja(
 
     if mes != SIN_FECHA:
         r = _resumen("ARS")
-        tarjetas_kpi([
-            ("Saldo inicial", pesos(r["inicial"]), f"1/{int(mes[5:])}/{mes[:4]}", "#8A7F85"),
-            ("Entradas", pesos(r["entradas"]), nombre_mes(mes), "#2F7D4F"),
-            ("Salidas", pesos(r["salidas"]), f"{r['movimientos']} movimientos", "#A33B4C"),
-            ("Saldo", pesos(r["saldo"]), "Al cierre del mes" if mes < hoy_mes else "Como la planilla del mes",
-             "#8C2853"),
-        ])
+
+        def _hay(x: dict[str, Any]) -> bool:
+            return bool(x["movimientos"]) or any(abs(x[c]) > 0.004 for c in ("inicial", "entradas", "salidas", "saldo"))
+
+        # En una caja interna, la parte en dólares también arriba (aparte, nunca sumada a los pesos)
+        ru_k = _resumen("USD") if (multi and not es_total) else None
+        con_usd = ru_k is not None and _hay(ru_k)
+        for mon_k, x in ([("ARS", r)] if (_hay(r) or not con_usd) else []) + ([("USD", ru_k)] if con_usd else []):
+            tarjetas_kpi([
+                ("Saldo inicial", dinero(x["inicial"], mon_k), f"1/{int(mes[5:])}/{mes[:4]}", "#8A7F85"),
+                ("Entradas", dinero(x["entradas"], mon_k), nombre_mes(mes), "#2F7D4F"),
+                ("Salidas", dinero(x["salidas"], mon_k), f"{x['movimientos']} movimientos", "#A33B4C"),
+                ("Saldo", dinero(x["saldo"], mon_k), "Al cierre del mes" if mes < hoy_mes else "Como la planilla del mes",
+                 "#8C2853"),
+            ])
         if mes == hoy_mes:
             # Movimientos ya cargados con fecha posterior a hoy (sueldos, gastos de fin de mes…).
             hoy_fin = pd.Timestamp.today().normalize() + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)
@@ -1787,7 +1881,10 @@ def render_caja(
                 caja_f = st.selectbox("Caja", cajas, index=cajas.index(vista) if vista in cajas else
                                       (cajas.index(MERCADO_PAGO) if MERCADO_PAGO in cajas else 0), key=f"{k}fr_caja_{rev()}")
             existentes = list(frascos(d, caja_f, tabla))
-            existentes += [f for f in avance_frascos(d, metas, tabla, caja_f)["frasco"] if f not in existentes]
+            for mon_f in MONEDAS:
+                existentes += [f for f in [*frascos(d, caja_f, tabla, moneda=mon_f),
+                                           *avance_frascos(d, metas, tabla, caja_f, moneda=mon_f)["frasco"]]
+                               if f not in existentes]
             with f2_:
                 elegido = st.selectbox("Frasco", [*existentes, "➕ Frasco nuevo"], key=f"{k}fr_nombre_{rev()}")
             nombre_f = elegido
