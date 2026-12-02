@@ -26,7 +26,7 @@ _PROHIBIDAS = {"usuarios_vitae", "vitae_accesos", "luz_memoria", "luz_chat", "ia
                "med_movimientos", "med_catalogo", "med_precios_historial", "med_sobrantes_notas",
                "med_auditoria", "farmacia_auditoria", "farmacia_lotes", "farmacia_pedidos", "farmacia_proveedores",
                "farmacia_pedidos_datos", "presupuestos_vmr", "presupuestos_vm",
-               "presupuestos_vmr_precios", "presupuestos_vm_precios", "presupuestos_vmr_obras", "presupuestos_vm_obras", "presupuestos_vmr_recetas", "presupuestos_vm_recetas", "presupuestos_vmr_valores", "presupuestos_vm_valores", "banco_macro_cobros", "banco_galicia_cobros", "banco_galicia_pagos",
+               "presupuestos_vmr_precios", "presupuestos_vm_precios", "presupuestos_vmr_obras", "presupuestos_vm_obras", "presupuestos_vmr_recetas", "presupuestos_vm_recetas", "presupuestos_vmr_valores", "presupuestos_vm_valores", "presupuestos_vmr_historial", "presupuestos_vm_historial", "banco_macro_cobros", "banco_galicia_cobros", "banco_galicia_pagos",
                "foja_quirurgica", "foja_hojas", "foja_profesionales", "foja_historial", "foja_archivos", "foja_archivos_datos", "foja_plantillas"}  # el stock sólo se mueve desde el módulo
 # Farmacia: Luz carga y edita sólo cuando lo pide rchar (con sus propias herramientas: vitae/ia/experta_farmacia.py).
 _SOLO_RCHAR = {"farmacia", "farmacia_movimientos"}

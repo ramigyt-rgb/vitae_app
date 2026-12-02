@@ -47,7 +47,7 @@ _TABLAS_PROHIBIDAS = {"usuarios_vitae", "vitae_accesos", "pacientes", "pacientes
                "foja_quirurgica", "foja_hojas", "foja_profesionales", "foja_historial", "foja_archivos", "foja_archivos_datos", "foja_plantillas",
                "med_movimientos", "med_catalogo", "med_precios_historial", "med_sobrantes_notas", "med_auditoria",
                "farmacia_auditoria", "presupuestos_vmr", "presupuestos_vm", "presupuestos_vmr_precios",
-               "presupuestos_vm_precios", "presupuestos_vmr_obras", "presupuestos_vm_obras", "presupuestos_vmr_recetas", "presupuestos_vm_recetas", "presupuestos_vmr_valores", "presupuestos_vm_valores"}  # foja_*: historia clínica de la cirugía  # fm_*: Facturación Médicos (del profesional)  # mamografia: nombres de pacientes
+               "presupuestos_vm_precios", "presupuestos_vmr_obras", "presupuestos_vm_obras", "presupuestos_vmr_recetas", "presupuestos_vm_recetas", "presupuestos_vmr_valores", "presupuestos_vm_valores", "presupuestos_vmr_historial", "presupuestos_vm_historial"}  # foja_*: historia clínica de la cirugía  # fm_*: Facturación Médicos (del profesional)  # mamografia: nombres de pacientes
 # Pestañas adicionales útiles fuera de MODULES.
 _TABLAS_EXTRA = {"Farmacia · movimientos": "farmacia_movimientos", "Gine Vitae · formularios web": "gine_vitae_formularios"}
 _MODULO_DE_EXTRA = {"Farmacia · movimientos": "Farmacia", "Gine Vitae · formularios web": "Gine Vitae"}

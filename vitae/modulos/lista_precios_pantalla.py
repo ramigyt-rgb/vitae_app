@@ -10,6 +10,7 @@ from vitae.modulos import lista_precios as lp
 from vitae.modulos import presupuestos as pr
 
 VISTAS_ADMIN = ["Valores", "Comparar", "Evolución", "Códigos", "Obras sociales", "Importar", "Control"]
+VISTAS_SIMPLES = ["Valores", "Códigos", "Obras sociales"]  # quien arma presupuestos sin ser administrador (paoa)
 
 
 def _leer(ctx: dict[str, Any], tabla: str) -> pd.DataFrame | None:
@@ -81,7 +82,7 @@ def _config_monedas(st: Any, os_cols: list[str], editable: bool) -> dict[str, An
 def render(st: Any, ctx: dict[str, Any]) -> None:
     K = ctx["K"]
     L = cargar(ctx)
-    if not ctx["es_admin"]:
+    if not ctx.get("edita_lista", ctx["es_admin"]):
         cot = _cot(st, ctx)
         t = L.tabla(ctx["hoy"], cot)
         t = t[t["Activo"]]
@@ -94,8 +95,10 @@ def render(st: Any, ctx: dict[str, Any]) -> None:
                                    "No convenidas $", *os_cols],
                      column_config=_config_monedas(st, os_cols, False))
         return
-    vista = st.segmented_control("Lista", VISTAS_ADMIN, key=f"{K}_lpvista", label_visibility="collapsed") \
-        or VISTAS_ADMIN[0]
+    vistas = VISTAS_ADMIN if ctx["es_admin"] else VISTAS_SIMPLES
+    if st.session_state.get(f"{K}_lpvista") not in vistas + [None]:
+        st.session_state[f"{K}_lpvista"] = vistas[0]
+    vista = st.segmented_control("Lista", vistas, key=f"{K}_lpvista", label_visibility="collapsed") or vistas[0]
     if vista == "Valores":
         _valores(st, ctx, L)
     elif vista == "Comparar":
