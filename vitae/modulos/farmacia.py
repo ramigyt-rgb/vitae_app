@@ -7,6 +7,9 @@ def render_farmacia_pro(
     df_lotes=None,
     guardar_lotes_callback=None,
     leer_auditoria=None,
+    leer_tabla=None,
+    guardar_tabla=None,
+    logo=None,
 ):
     """
     Gestión profesional de Farmacia VITAE.
@@ -655,6 +658,9 @@ def render_farmacia_pro(
 
     if _recuento.puede(usuario):  # recuento de stock: sólo rchar
         _secciones_farmacia.insert(3, "Recuento")
+    if leer_tabla is not None and guardar_tabla is not None:  # cotizaciones y pedidos a proveedores
+        _secciones_farmacia[_secciones_farmacia.index("Catálogo"):_secciones_farmacia.index("Catálogo")] = [
+            "Cotizaciones", "Pedidos"]
     if _auditoria.puede_ver(usuario):  # historial: sólo rchar
         _secciones_farmacia.append("Historial")
     if stock.empty:
@@ -1959,6 +1965,13 @@ def render_farmacia_pro(
 
     if seccion == "Provisión por paciente":
         render_provision_paciente()
+
+    if seccion in ("Cotizaciones", "Pedidos") and leer_tabla is not None and guardar_tabla is not None:
+        from vitae.modulos import farmacia_pedidos as _fp
+        from vitae.modulos import farmacia_pedidos_pantalla as _fpp
+
+        _fpp.render(st, tipo=_fp.COTIZACION if seccion == "Cotizaciones" else _fp.PEDIDO, stock=stock,
+                    leer=leer_tabla, guardar=guardar_tabla, usuario=usuario, logo=logo)
 
     if seccion == "Recuento":
         _recuento.render(st, stock=stock, movs=movimientos, usuario=usuario, guardar=guardar_cambios,
