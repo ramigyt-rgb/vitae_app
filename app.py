@@ -39,7 +39,7 @@ import streamlit as st  # noqa: E402
 
 from vitae.core.config import LOGO_PATH
 from vitae.core.movil import instalar_ajustes_moviles
-from vitae.core.navegacion import GRUPOS, ICONO_POR_DEFECTO
+from vitae.core.navegacion import DENTRO_DE, GRUPOS, ICONO_POR_DEFECTO
 from vitae.core.ui import logo_data_uri
 from vitae.core.tablas import MODULES
 
@@ -173,7 +173,7 @@ def _armar_menu() -> dict[str, list]:
         if paginas:
             menu[grupo] = paginas
 
-    otros = [n for n in MODULES if n not in ubicados and _puede_ver_modulo(n)]
+    otros = [n for n in MODULES if n not in ubicados and n not in DENTRO_DE and _puede_ver_modulo(n)]
     if otros:
         menu["Otros"] = []
         for n in otros:
