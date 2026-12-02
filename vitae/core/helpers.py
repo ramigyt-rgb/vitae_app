@@ -248,7 +248,7 @@ def apply_filters(df: pd.DataFrame, module_name: str) -> pd.DataFrame:
     if mes_actual not in meses:
         meses = sorted(set(meses) | {mes_actual}, reverse=True)
 
-    medico_col = "medico" if module_name == "Honorarios médicos" and "medico" in df.columns else (
+    medico_col = "medico" if module_name in ("Honorarios Médicos VMR", "Honorarios médicos") and "medico" in df.columns else (
         "medico_responsable" if "medico_responsable" in df.columns else None
     )
     with st.container(border=True):

@@ -57,7 +57,7 @@ BORDO, VERDE, AMBAR, ROJO, AZUL, GRIS = "#8C2853", "#2F7D4F", "#C58A32", "#B14E5
 TABLAS = {
     "caja_vmr": "Caja VMR", "banco_macro_vmr": "Banco Macro VMR", "caja_vm": "Caja VM",
     "banco_galicia_vm": "Banco Galicia VM", "facturacion_vmr": "Prácticas VMR", "facturacion_vm": "Prácticas VM",
-    "pagos_pendientes_vitae": "Pagos pendientes Vitae", "honorarios_medicos": "Honorarios médicos",
+    "pagos_pendientes_vitae": "Pagos pendientes Vitae", "honorarios_medicos": "Honorarios Médicos VMR",
     "deudas_impositivas_vmr": "Deudas Impositivas VMR", "deudas_impositivas_vm": "Deudas Impositivas VM",
     "planes_pagos_prestamos": "Planes de pagos y préstamos", "cuenta_corriente_vmr": "Proveedores VMR",
     "cuenta_corriente_vm": "Proveedores VM", "deuda_total_manual": "Deuda total (versión anterior)",
@@ -511,7 +511,7 @@ def alertas(m: dict[str, Any]) -> list[dict[str, str]]:
             add("media", f"Proveedores {e}: pagos vencidos", pesos(c["pagar_vencido"], 0), f"Proveedores {e}")
     h = m["honorarios"]
     if h.get("atrasado", 0) > 0.5:
-        add("media", "Honorarios con más de 30 días", pesos(h["atrasado"], 0), "Honorarios médicos")
+        add("media", "Honorarios con más de 30 días", pesos(h["atrasado"], 0), "Honorarios Médicos VMR")
     t = m["tareas"]
     if t.get("vencidas"):
         add("media", "Tareas vencidas", f"{t['vencidas']} abiertas con fecha pasada", "Tareas Pendientes")

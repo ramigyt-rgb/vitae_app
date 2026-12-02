@@ -20,8 +20,6 @@ GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
         ("Prácticas VM", ":material/receipt_long:"),
         ("Facturación VMR", ":material/request_quote:"),
         ("Facturación VM", ":material/request_quote:"),
-        ("Honorarios médicos", ":material/medical_information:"),
-        ("Convenios", ":material/handshake:"),
     ]),
     ("Cajas y bancos", [
         ("Caja VMR", ":material/point_of_sale:"),
@@ -33,6 +31,7 @@ GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
         ("Deuda total", ":material/monitoring:"),
         ("Proveedores VMR", ":material/account_balance_wallet:"),
         ("Proveedores VM", ":material/account_balance_wallet:"),
+        ("Honorarios Médicos VMR", ":material/medical_information:"),
         ("Deudas Impositivas VMR", ":material/gavel:"),
         ("Deudas Impositivas VM", ":material/gavel:"),
         ("Planes de pagos y préstamos", ":material/credit_score:"),
@@ -56,6 +55,7 @@ GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
     ]),
     ("Contratos y tareas", [
         ("Contratos", ":material/contract:"),
+        ("Convenios", ":material/handshake:"),
         ("Valores Alquileres", ":material/real_estate_agent:"),
         ("Tareas Pendientes", ":material/task_alt:"),
     ]),

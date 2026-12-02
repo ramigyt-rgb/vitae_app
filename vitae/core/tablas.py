@@ -609,7 +609,7 @@ MODULES: Dict[str, Dict[str, Any]] = {
             ("observaciones", "textarea", False),
         ],
     },
-    "Honorarios médicos": {
+    "Honorarios Médicos VMR": {
         "table": "honorarios_medicos",
         "empresa": "VITAE",
         "tipo": "honorario",

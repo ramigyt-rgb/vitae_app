@@ -24,7 +24,7 @@ from vitae.modulos import deuda_total as dtm
 TABLAS_FUENTE = {
     "deudas_impositivas_vmr": "Deudas Impositivas VMR", "deudas_impositivas_vm": "Deudas Impositivas VM",
     "planes_pagos_prestamos": "Planes de pagos y préstamos", "cuenta_corriente_vmr": "Proveedores VMR",
-    "cuenta_corriente_vm": "Proveedores VM", "honorarios_medicos": "Honorarios médicos",
+    "cuenta_corriente_vm": "Proveedores VM", "honorarios_medicos": "Honorarios Médicos VMR",
     "pagos_pendientes_vitae": "Pagos pendientes Vitae", "gastos_comunes": "Gastos comunes",
 }
 CORTE_ANTERIOR = "Corte anterior"

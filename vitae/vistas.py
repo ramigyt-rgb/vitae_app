@@ -229,7 +229,8 @@ _MARCA_PRACTICAS = "v::practicas"
 _RENOMBRADOS = {"Facturación VMR": "Prácticas VMR", "Facturación VM": "Prácticas VM"}
 # «Cuenta Corriente VMR / VM» pasó a llamarse «Proveedores VMR / VM» (los nombres viejos no se reusan: siempre se
 # traducen, con o sin la marca).
-_RENOMBRADOS_SIEMPRE = {"Cuenta Corriente VMR": "Proveedores VMR", "Cuenta Corriente VM": "Proveedores VM"}
+_RENOMBRADOS_SIEMPRE = {"Cuenta Corriente VMR": "Proveedores VMR", "Cuenta Corriente VM": "Proveedores VM",
+                        "Honorarios médicos": "Honorarios Médicos VMR"}  # dic-2026
 
 
 def _renombrar(v: str, mapa: dict[str, str]) -> str:
@@ -8752,7 +8753,7 @@ def render_honorarios_medicos_pro(df: pd.DataFrame) -> None:
 
     Recibe los registros ya filtrados por mes y filtros comunes.
     """
-    modulo = str(st.session_state.get("vitae_current_module", "Honorarios médicos") or "Honorarios médicos")
+    modulo = str(st.session_state.get("vitae_current_module", "Honorarios Médicos VMR") or "Honorarios Médicos VMR")
     periodo = st.session_state.get(f"periodo_texto_{modulo}", "del período")
 
     if df is None or df.empty:
@@ -21830,7 +21831,7 @@ def render_facturacion_pro(
         except Exception as exc:
             if type(exc).__name__ in {"RerunException", "StopException"}:
                 raise
-            _vitae_render_error("No pude abrir Honorarios médicos.", exc, context="honorarios_medicos")
+            _vitae_render_error("No pude abrir Honorarios Médicos VMR.", exc, context="honorarios_medicos")
         return
 
     # INVERSIONES: inversores, capital, intereses mes a mes, proyección, simulador y prospectos.
@@ -24436,7 +24437,7 @@ def render_analisis_global_vitae(dfs):
     gine_vitae = total_mod("Gine Vitae", dfs)
     pagos_pendientes = total_mod("Pagos pendientes Vitae", dfs)
     planes_pago = total_mod("Planes de pagos y préstamos", dfs)
-    honorarios = total_mod("Honorarios médicos", dfs)
+    honorarios = total_mod("Honorarios Médicos VMR", dfs)
     deuda_imp_vmr = total_mod("Deudas Impositivas VMR", dfs)
     deuda_imp_vm = total_mod("Deudas Impositivas VM", dfs)
     liquidez_total = caja_vmr + banco_vmr + caja_vm + banco_vm + gine_vitae
