@@ -88,6 +88,7 @@ BORDE_RUBRO = {ALQUILERES: "#9CC47A", GASTOS_COMUNES: "#E9A383", GENERAL: "#D9D2
 MONEDAS = ["ARS", "USD"]
 SECCIONES = ["Planilla", "Cargar movimiento", "Editar", "Historial", "Importar"]
 SECCION_MEDICACION = "Análisis medicación"
+SECCION_VMR = "Análisis VMR"
 
 
 def etiquetas(tabla: str) -> dict[str, str]:
@@ -1021,21 +1022,22 @@ def frascos_html(d: pd.DataFrame, caja: str, tabla: str, mes: str, saldo_caja: f
 
 
 def distribucion_html(d: pd.DataFrame, mes: str, tabla: str, cajas: list[str], titulo: str = "Total",
-                      metas: pd.DataFrame | None = None) -> str:
+                      metas: pd.DataFrame | None = None, otro_saldo: float = 0.0) -> str:
     """Cómo se reparte el total entre las cajas internas (y, dentro de cada una, entre disponible y frascos)."""
     tot = resumen_total(d, mes, "ARS", cajas)
     usd = resumen_total(d, mes, "USD", cajas)
     hay_usd = {c for c, r in usd["por_caja"].items()
                if r["movimientos"] or abs(r["saldo"]) > 0.004 or abs(r["inicial"]) > 0.004}
     hasta = _hasta_mes(mes)
-    positivo = sum(max(r["saldo"], 0.0) for r in tot["por_caja"].values()) or 1.0
+    positivo = sum(max(r["saldo"], 0.0) for r in tot["por_caja"].values()) + max(otro_saldo, 0.0) or 1.0
+    total_pct = tot["saldo"] + otro_saldo  # con el banco, si va en el mismo cuadro
     barra = "".join(f'<i style="width:{max(r["saldo"], 0.0) / positivo * 100:.2f}%;background:{COLOR_CAJA.get(c, "#999")}" '
                     f'title="{html.escape(c)}"></i>' for c, r in tot["por_caja"].items())
     tarjetas = []
     for c in cajas:
         r = tot["por_caja"][c]
         color = COLOR_CAJA.get(c, "#999")
-        pct = (r["saldo"] / tot["saldo"] * 100) if abs(tot["saldo"]) > 0.004 else 0.0
+        pct = (r["saldo"] / total_pct * 100) if abs(total_pct) > 0.004 else 0.0
         lineas = [f'<div><span>Entradas</span><b class="e">{pesos(r["entradas_propias"])}</b></div>',
                   f'<div><span>Salidas</span><b class="s">{pesos(r["salidas_propias"])}</b></div>']
         if r["transf_entrada"] or r["transf_salida"]:
@@ -1509,12 +1511,26 @@ def render_caja(
 
     cajas = cajas_internas(tabla)
     multi = len(cajas) > 1
+    # Caja VMR con el Banco Macro adentro (sólo administradores): pestaña del banco y total de todo VMR
+    con_banco = tabla == "caja_vmr" and multi and es_admin and leer is not None and guardar_tabla is not None
+    from vitae.modulos import vmr_conjunto as vc
+
     total_v = "Total " + nombre.replace("Caja ", "")
     vista = total_v
     if multi:
-        vista = st.segmented_control("Caja interna", [total_v, *cajas], default=total_v, key=f"{k}vista",
+        opciones_v = [total_v, *cajas] + ([vc.BANCO] if con_banco else [])
+        if st.session_state.get(f"{k}vista") not in opciones_v + [None]:
+            st.session_state[f"{k}vista"] = total_v
+        vista = st.segmented_control("Caja interna", opciones_v, default=total_v, key=f"{k}vista",
                                      label_visibility="collapsed") or total_v
+    if con_banco and vista == vc.BANCO:
+        from vitae.modulos import banco_macro_pantalla as bmp
+
+        bmp.render(st, leer=leer, guardar=guardar_tabla, usuario=usuario)
+        return
     es_total = multi and vista == total_v
+    m_banco = vc.leer_banco(leer) if (con_banco and es_total) else None
+    pases_b = vc.vinculadas(raw) if m_banco is not None else set()
     dv = d if (not multi or es_total) else de_caja(d, vista)
 
     lista = meses(d)
@@ -1544,6 +1560,8 @@ def render_caja(
     sf = int((d["_mes"] == SIN_FECHA).sum()) if not d.empty else 0
 
     def _resumen(moneda: str) -> dict[str, Any]:
+        if es_total and m_banco is not None and moneda == "ARS":
+            return vc.total_vmr(d, m_banco, mes, cajas, pases_b)  # cajas + banco
         if es_total:
             return resumen_total(d, mes, moneda, cajas)
         if multi:
@@ -1582,7 +1600,18 @@ def render_caja(
                 st.markdown(f'<div class="cj-aviso">El saldo inicial{quien_c} cargado este mes ({pesos(x["inicial_cargado"])}) '
                             f'no coincide con el cierre del mes anterior ({pesos(x["inicial_calculado"])}): diferencia '
                             f'{pesos(x["diferencia"])}.</div>', unsafe_allow_html=True)
-        if es_total:
+        if es_total and m_banco is not None:
+            try:
+                pend = len(vc.candidatos(m_banco, raw, leer(vc.TABLA_PASES)))
+            except Exception:
+                pend = 0
+            st.markdown(vc.con_banco_html(distribucion_html(d, mes, tabla, cajas, total_v, metas,
+                                                            otro_saldo=r["banco"]["saldo"]),
+                                          r["banco"], r["cajas"]["saldo"], pend, total_v), unsafe_allow_html=True)
+            if pend:
+                st.markdown(f'<div class="cj-aviso">{pend} movimiento(s) del banco pueden ser pases con una caja: '
+                            f'confirmalos en {vc.BANCO} → «Pases con las cajas».</div>', unsafe_allow_html=True)
+        elif es_total:
             st.markdown(distribucion_html(d, mes, tabla, cajas, total_v, metas), unsafe_allow_html=True)
         elif multi and vista == EMERGENCIA:
             st.markdown(fondo_html(d, metas, tabla, mes, r["saldo"]), unsafe_allow_html=True)
@@ -1598,7 +1627,9 @@ def render_caja(
     clave_sec = f"{k}seccion"
     # Caja VMR → Efectivo: análisis del efectivo de medicación (sólo administradores; sólo lee)
     con_med = tabla == "caja_vmr" and multi and vista == EFECTIVO and es_admin and leer is not None
-    secciones = SECCIONES[:1] + ([SECCION_MEDICACION] if con_med else []) + SECCIONES[1:]
+    con_vmr = es_total and m_banco is not None
+    secciones = (SECCIONES[:1] + ([SECCION_MEDICACION] if con_med else []) + ([SECCION_VMR] if con_vmr else [])
+                 + SECCIONES[1:])
     for clave_ in (clave_sec, f"{clave_sec}__movil"):  # al cambiar de caja interna, la sección tiene que existir
         if clave_ in st.session_state and st.session_state[clave_] not in secciones:
             st.session_state[clave_] = secciones[0]
@@ -1611,6 +1642,9 @@ def render_caja(
         from vitae.modulos import medicacion_analisis as ma
 
         ma.render(st, leer=leer, guardar_tabla=guardar_tabla, usuario=usuario, k=k)
+        return
+    if seccion == SECCION_VMR and con_vmr:
+        vc.render_analisis(st, leer=leer, d=d, cajas=cajas, k=k, raw_caja=raw)
         return
 
     # ---- Planilla ----------------------------------------------------------
@@ -1635,6 +1669,20 @@ def render_caja(
                 if ru_c["movimientos"] or abs(ru_c["inicial"]) > 0.004:
                     mostrar_planilla(dc, mes, "USD", tabla=tabla, k=k, clave=f"tot_{c_}", buscar=buscar_t,
                                      titulo=f"{c_} · dólares", col_quien=et["quien"])
+            if m_banco is not None:  # el banco, como una caja más (sólo lo del extracto)
+                try:
+                    from vitae.modulos import banco_macro as bm
+
+                    rb = leer(vc.TABLA_BANCO)
+                    db = preparar(rb[bm.es_extracto(rb)]) if isinstance(rb, pd.DataFrame) and len(rb) else pd.DataFrame()
+                except Exception:
+                    db = pd.DataFrame()
+                if db.empty or resumen_mes(db, mes, "ARS")["movimientos"] == 0:
+                    st.markdown(f'<div class="cj-usd-vacio"><b>{vc.BANCO}</b> · sin movimientos este mes · saldo '
+                                f'{pesos(r["banco"]["saldo"]) if mes != SIN_FECHA else ""}</div>', unsafe_allow_html=True)
+                else:
+                    mostrar_planilla(db, mes, "ARS", tabla=vc.TABLA_BANCO, k=k, clave="tot_banco", buscar=buscar_t,
+                                     titulo=vc.BANCO, col_quien=et["quien"])
             return
         d_full = d
         d = dv  # desde acá, la planilla de la caja interna elegida

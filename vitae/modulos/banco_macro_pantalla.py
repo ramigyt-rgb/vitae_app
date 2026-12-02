@@ -10,7 +10,8 @@ import pandas as pd
 from vitae.modulos import banco_macro as bm
 
 K = "bmacro"
-SECCIONES = ["Resumen", "Análisis", "Movimientos", "Conciliación", "Cobros de obras sociales", "Importar"]
+SECCIONES = ["Resumen", "Análisis", "Movimientos", "Pases con las cajas", "Conciliación", "Cobros de obras sociales",
+             "Importar"]
 _COLOR = {"Sin asociar": "🟡", bm.ASOCIADO: "🟢", bm.REVISADO: "⚪"}
 
 
@@ -45,6 +46,10 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
         bap.render(st, m=m, leer=leer, hoy=hoy)
     elif seccion == "Movimientos":
         _movimientos(st, ctx, m, p, enlaces)
+    elif seccion == "Pases con las cajas":
+        from vitae.modulos import vmr_conjunto as vc
+
+        vc.render_pases(st, leer=leer, guardar=guardar, usuario=usuario)
     elif seccion == "Conciliación":
         _conciliacion(st, ctx, raw, m, p, enlaces)
     else:
