@@ -68,7 +68,7 @@ def conjunto(tabla_caja: str) -> Conjunto:
 ORIGENES = ["Obras sociales", "Círculo Médico", "Transferencias recibidas", "Efectivo", "Efectivo medicación", "Mercado Pago",
             "Medicación (Mercado Pago)", "Fondo de emergencia", "Desde otras cuentas", "Vitae Medicina Reproductiva",
             "Otros ingresos"]
-DESTINOS = ["Proveedores", "Sueldos", "Impuestos (ARCA)", "Impuestos (DGR)", "Servicios", "Gastos bancarios", "Transferencias enviadas", "Cheques", "Préstamos",
+DESTINOS = ["Proveedores", "Personal de quirófano", "Sueldos", "Impuestos (ARCA)", "Impuestos (DGR)", "Servicios", "Gastos bancarios", "Transferencias enviadas", "Cheques", "Préstamos",
             "Tarjeta de crédito", "Embargos", "Devoluciones del fondo", "A otras cuentas", "Otros egresos"]
 
 
@@ -505,7 +505,9 @@ def flujo(d: pd.DataFrame, m: pd.DataFrame, pases: set[str], cfg: Conjunto = VMR
             elif r["tipo"] == mod.INGRESO and r["_mp"] and r["mp_estado"] != mod.CONFIRMADA and imp > 0.004:
                 cat = "Medicación (Mercado Pago)" if med else "Mercado Pago"  # confirmado ya está en la caja
             elif r["tipo"] == mod.EGRESO and imp > 0.004:
-                cat = "Otros egresos"
+                ts = _txt(r.get("tipo_salida"))
+                cat = ("Proveedores" if ts == "Proveedor" else "Personal de quirófano"
+                       if ts in getattr(mod, "PERSONAL", ()) else "Otros egresos")
             else:
                 continue
             filas.append({"fecha": r["_fecha"], "cuenta": cfg.nombre_efectivo,

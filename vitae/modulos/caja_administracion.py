@@ -1,7 +1,9 @@
 """Caja Administración (VMR, sólo efectivo): lo que cobran las administrativas en recepción.
 
 - Ingresos (con recibo de pago en PDF, numeración propia correlativa 0001, 0002…) y rendiciones de dinero
-  a Ramiro, que son la única salida (en «Cargar» sólo hay ingresos; el tipo Egreso queda sólo para datos viejos). Pesos y dólares por separado; los dólares llevan la cotización del día (a mano).
+  a Ramiro, que son la única salida (en «Cargar» sólo hay ingresos; el tipo Egreso queda sólo para datos viejos).
+  En Caja Quirófano (``CON_SALIDAS``) también hay salidas: pagos al personal de una cirugía de Agenda Quirófano
+  (instrumentador/a, circulante, enfermera) y compras en efectivo a proveedores, con quién recibe y sin comprobante. Pesos y dólares por separado; los dólares llevan la cotización del día (a mano).
 - **Rendición**: queda «pendiente de confirmar» hasta que rchar toca «Recibido»; recién ahí entra como
   ingreso en Caja VMR → Efectivo (con la referencia de la rendición). Confirmada, sólo rchar la cambia.
 - Cada movimiento guarda quién lo cargó y cuándo, y la última modificación; todo cambio queda en el
@@ -51,19 +53,27 @@ CON_MEDICACION = bool(_CFG.get("medicacion", not _CFG))
 MEDICACION, GENERAL = "Medicación", "General"
 EFECTIVO, MERCADO_PAGO = "Efectivo", "Mercado Pago"
 MEDIOS = [EFECTIVO, MERCADO_PAGO] if CON_MEDICACION else [EFECTIVO]
+# Sólo Caja Quirófano (Ramiro, dic-2026): además de la rendición, salen pagos al personal de la cirugía (con la
+# cirugía de Agenda Quirófano) y compras en efectivo a proveedores (no tocan Proveedores VM). Sin comprobante.
+CON_SALIDAS = bool(_CFG.get("salidas", False))
+TIPOS_SALIDA = ["Instrumentador/a", "Circulante", "Enfermera", "Proveedor", "Otro"]
+PERSONAL = TIPOS_SALIDA[:3]
+SIN_CIRUGIA = "No está en la agenda"
+TABLA_AGENDA = "agenda_quirofano"
 
 COLUMNAS = ["id", "numero_recibo", "fecha", "tipo", "paciente", "dni", "concepto", "moneda", "importe",
             "cotizacion", "observaciones", "historico", "estado", "motivo_anulacion", "rendicion_estado",
             "rendicion_confirmada_por", "rendicion_confirmada_el", "creado_por", "creado_el", "modificado_por",
             "modificado_el", "rubro", "medio", "importe_medicacion", "mp_estado", "mp_confirmado_por",
-            "mp_confirmado_el"]
+            "mp_confirmado_el", "pagado_a", "tipo_salida", "cirugia"]
 COL_HISTORIAL = ["fecha_hora", "usuario", "id", "numero_recibo", "accion", "campo", "antes", "despues"]
 EDITABLES = ["fecha", "paciente", "dni", "concepto", "moneda", "importe", "cotizacion", "observaciones", "rubro",
-             "importe_medicacion"]
+             "importe_medicacion", "pagado_a", "tipo_salida", "cirugia"]
 NOMBRES = {"fecha": "Fecha", "paciente": "Paciente", "dni": "DNI", "concepto": "Concepto", "moneda": "Moneda",
            "importe": "Importe", "cotizacion": "Cotización", "observaciones": "Observaciones", "tipo": "Tipo",
            "estado": "Estado", "rendicion_estado": "Rendición", "numero_recibo": "N° recibo", "rubro": "Rubro",
-           "importe_medicacion": "Medicación"}
+           "importe_medicacion": "Medicación", "pagado_a": "Quién recibe", "tipo_salida": "Tipo de salida",
+           "cirugia": "Cirugía"}
 
 
 # ---------------------------------------------------------------------------
@@ -289,7 +299,8 @@ def siguiente_recibo(x: pd.DataFrame) -> int:
 
 
 def validar(tipo: str, f: Any, importe: Any, moneda: str, cotizacion: Any, concepto: str, paciente: str,
-            historico: bool = False, medio: str = EFECTIVO) -> str:
+            historico: bool = False, medio: str = EFECTIVO, pagado_a: str = "", tipo_salida: str = "",
+            cirugia: str = "") -> str:
     if tipo not in TIPOS:
         return "Elegí si es ingreso, egreso o rendición."
     if pd.isna(fecha(f)):
@@ -302,6 +313,13 @@ def validar(tipo: str, f: Any, importe: Any, moneda: str, cotizacion: Any, conce
         return "En dólares, poné la cotización del día."
     if tipo == INGRESO and not _txt(paciente) and not historico:
         return "Falta el nombre de la paciente (va en el recibo)."
+    if tipo == EGRESO and _txt(tipo_salida):  # salida de Caja Quirófano
+        if tipo_salida not in TIPOS_SALIDA:
+            return "Elegí el tipo de salida."
+        if not _txt(pagado_a):
+            return "Falta a quién se le paga."
+        if tipo_salida in PERSONAL and not _txt(cirugia):
+            return f"Elegí la cirugía (o «{SIN_CIRUGIA}»)."
     if tipo == EGRESO and not _txt(concepto):
         return "Falta el concepto del egreso."
     if medio not in MEDIOS:
@@ -314,7 +332,8 @@ def validar(tipo: str, f: Any, importe: Any, moneda: str, cotizacion: Any, conce
 def alta(raw: pd.DataFrame | None, hist: pd.DataFrame | None, *, usuario: str, tipo: str, fecha_: Any,
          importe: Any, moneda: str = "ARS", cotizacion: Any = "", paciente: str = "", dni: str = "",
          concepto: str = "", observaciones: str = "", rubro: str = "", medio: str = EFECTIVO,
-         importe_medicacion: Any = 0) -> tuple[pd.DataFrame | None, pd.DataFrame | None, str, str]:
+         importe_medicacion: Any = 0, pagado_a: str = "", tipo_salida: str = "",
+         cirugia: str = "") -> tuple[pd.DataFrame | None, pd.DataFrame | None, str, str]:
     """(pestaña, historial, id nuevo, error). Ingreso: ``rubro`` MEDICACION y ``medio`` EFECTIVO / MERCADO_PAGO.
     Rendición: ``importe`` = lo general e ``importe_medicacion`` = lo de medicación (se guarda el total)."""
     x = normalizar(raw)
@@ -322,7 +341,14 @@ def alta(raw: pd.DataFrame | None, hist: pd.DataFrame | None, *, usuario: str, t
     med = abs(numero(importe_medicacion)) if tipo == RENDICION and CON_MEDICACION else 0.0
     if tipo == RENDICION:
         importe = abs(numero(importe)) + med
-    err = validar(tipo, fecha_, importe, moneda, cotizacion, concepto, paciente, medio=medio)
+    salida = tipo == EGRESO and CON_SALIDAS
+    if salida and not _txt(tipo_salida):
+        return None, None, "", "Elegí el tipo de salida."
+    if salida and tipo_salida in PERSONAL and not _txt(concepto):  # el concepto sale solo: «Instrumentador/a · …»
+        concepto = " · ".join(p for p in (tipo_salida, "" if cirugia == SIN_CIRUGIA else _txt(cirugia)) if p)
+    err = validar(tipo, fecha_, importe, moneda, cotizacion, concepto, paciente, medio=medio,
+                  pagado_a=pagado_a if salida else "", tipo_salida=tipo_salida if salida else "",
+                  cirugia=cirugia if salida else "")
     if err:
         return None, None, "", err
     fila = {c: "" for c in x.columns}
@@ -338,13 +364,46 @@ def alta(raw: pd.DataFrame | None, hist: pd.DataFrame | None, *, usuario: str, t
         "rubro": MEDICACION if (tipo == INGRESO and rubro == MEDICACION and CON_MEDICACION) else "",
         "medio": MERCADO_PAGO if (tipo == INGRESO and medio == MERCADO_PAGO) else "",
         "importe_medicacion": f"{med:.2f}" if med else "",
-        "mp_estado": PENDIENTE if (tipo == INGRESO and medio == MERCADO_PAGO) else ""})
+        "mp_estado": PENDIENTE if (tipo == INGRESO and medio == MERCADO_PAGO) else "",
+        "pagado_a": _txt(pagado_a).upper() if salida else "", "tipo_salida": _txt(tipo_salida) if salida else "",
+        "cirugia": _txt(cirugia) if salida else ""})
     if tipo == INGRESO:
         fila["numero_recibo"] = str(siguiente_recibo(x))
     out = pd.concat([x, pd.DataFrame([fila], columns=x.columns)], ignore_index=True)
     h = _con_historial(hist, [_hist(usuario, fila, "Alta", "", "",
-                                    f"{tipo} {dinero(numero(importe), moneda)} {fila['paciente'] or fila['concepto']}")])
+                                    f"{tipo} {dinero(numero(importe), moneda)} "
+                                    f"{fila['paciente'] or fila['pagado_a'] or fila['concepto']}")])
     return out, h, fila["id"], ""
+
+
+def cirugias(agenda: pd.DataFrame | None, hoy: date | None = None, dias_atras: int = 60,
+             dias_adelante: int = 7) -> list[str]:
+    """Las cirugías de Agenda Quirófano de los últimos ``dias_atras`` días (y las próximas), la más nueva primero:
+    «02/12/2026 08:00 · PEREZ ANA · Histeroscopía · Dr. López». Sin las canceladas ni suspendidas."""
+    if not isinstance(agenda, pd.DataFrame) or agenda.empty:
+        return []
+    hoy = pd.Timestamp(hoy or date.today()).normalize()
+    try:
+        from vitae.modulos import quirofano as qx
+
+        x, _, _ = qx._preparar_dataframe(agenda)
+        x = x.assign(_f=x["_fecha_dt"])
+    except Exception:
+        x = agenda.rename(columns={c: _norm(c).replace(" ", "_") for c in agenda.columns}).copy()
+        for c in ("fecha", "hora_inicio", "paciente", "procedimiento", "medico", "estado"):
+            if c not in x.columns:
+                x[c] = ""
+        x["_f"] = x["fecha"].map(fecha)
+    x = x[x["_f"].notna() & (x["_f"] >= hoy - pd.Timedelta(days=dias_atras))
+          & (x["_f"] <= hoy + pd.Timedelta(days=dias_adelante))]
+    x = x[~x["estado"].map(lambda e: any(p in _norm(e) for p in ("cancel", "suspend")))]
+    x = x.sort_values(["_f", "hora_inicio"], ascending=False)
+    out = []
+    for r in x.to_dict("records"):
+        partes = [f"{r['_f']:%d/%m/%Y}" + (f" {_txt(r['hora_inicio'])}" if _txt(r["hora_inicio"]) else ""),
+                  _txt(r["paciente"]).upper(), _txt(r["procedimiento"]), _txt(r["medico"])]
+        out.append(" · ".join(p for p in partes if p))
+    return list(dict.fromkeys(out))
 
 
 def puede_editar(fila: pd.Series | dict[str, Any], usuario: str) -> tuple[bool, str]:
@@ -381,7 +440,7 @@ def editar(raw: pd.DataFrame | None, hist: pd.DataFrame | None, id_: str, cambio
             v = _txt(v) if _txt(v) in (MEDICACION, GENERAL) and CON_MEDICACION else ""
         elif c == "cotizacion":
             v = f"{numero(v):.2f}" if numero(v) > 0 else ""
-        elif c == "paciente":
+        elif c in ("paciente", "pagado_a"):
             v = _txt(v).upper()
         else:
             v = _txt(v)
@@ -394,7 +453,9 @@ def editar(raw: pd.DataFrame | None, hist: pd.DataFrame | None, id_: str, cambio
     fila = x.loc[i].to_dict()
     fila.update({c: v for c, (_, v) in nuevos.items()})
     err = validar(fila["tipo"], fila["fecha"], fila["importe"], fila["moneda"], fila["cotizacion"], fila["concepto"],
-                  fila["paciente"], _si(fila["historico"]), medio=fila.get("medio") or EFECTIVO)
+                  fila["paciente"], _si(fila["historico"]), medio=fila.get("medio") or EFECTIVO,
+                  pagado_a=fila.get("pagado_a", ""), tipo_salida=fila.get("tipo_salida", ""),
+                  cirugia=fila.get("cirugia", ""))
     if not err and numero(fila.get("importe_medicacion")) > numero(fila["importe"]) + 0.004:
         err = "Lo de medicación no puede ser más que el total."
     if err:
@@ -1034,8 +1095,11 @@ def _render_caja(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
                     tag += f'<span class="ca-tag ca-med">medicación {din(f["_egreso_med"])}</span>'
                 if not activo:
                     tag = '<span class="ca-tag ca-pend">anulado</span>'
-                quien = f["paciente"] if f["tipo"] == INGRESO else ("RENDICIÓN A RAMIRO" if f["tipo"] == RENDICION
-                                                                     else "EGRESO")
+                quien = f["paciente"] if f["tipo"] == INGRESO else (f"RENDICIÓN A {QUIEN.upper()}"
+                                                                     if f["tipo"] == RENDICION
+                                                                     else f["pagado_a"] or "EGRESO")
+                if f["tipo"] == EGRESO and f["tipo_salida"]:
+                    tag += f'<span class="ca-tag ca-med">{_e(f["tipo_salida"].lower())}</span>'
                 chico = " · ".join(p for p in (f"DNI {f['dni']}" if f["dni"] else "",
                                                f"cotización {dinero(f['_cotizacion'])}" if moneda == "USD"
                                                and f["_cotizacion"] else "", f["observaciones"]) if p)
@@ -1114,9 +1178,24 @@ def _dialogo_editar(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
             c5, c6 = st.columns([1.6, 1])
             pac = c5.text_input("Paciente", value=f["paciente"], key=f"{k}_p")
             dni = c6.text_input("DNI", value=f["dni"], key=f"{k}_d")
+        extra: dict[str, Any] = {}
+        if f["tipo"] == EGRESO and (CON_SALIDAS or f["tipo_salida"]):
+            c7, c8 = st.columns([1, 1.6])
+            ts = c7.selectbox("Tipo de salida", TIPOS_SALIDA, key=f"{k}_ts",
+                              index=TIPOS_SALIDA.index(f["tipo_salida"]) if f["tipo_salida"] in TIPOS_SALIDA else None)
+            extra["tipo_salida"] = ts or ""
+            extra["pagado_a"] = c8.text_input("Quién recibe", value=f["pagado_a"], key=f"{k}_pa")
+            if ts in PERSONAL:
+                try:
+                    agenda = ctx["leer"](TABLA_AGENDA)
+                except Exception:
+                    agenda = None
+                ops = list(dict.fromkeys(([f["cirugia"]] if f["cirugia"] else []) + cirugias(agenda, ctx["hoy"])
+                                         + [SIN_CIRUGIA]))
+                extra["cirugia"] = st.selectbox("Cirugía", ops, key=f"{k}_cir",
+                                                index=ops.index(f["cirugia"]) if f["cirugia"] in ops else None) or ""
         con = st.text_input("Concepto", value=f["concepto"], key=f"{k}_co")
         obs = st.text_input("Observaciones", value=f["observaciones"], key=f"{k}_o")
-        extra: dict[str, Any] = {}
         if CON_MEDICACION and f["tipo"] == INGRESO:
             extra["rubro"] = MEDICACION if st.checkbox(MEDICACION, value=bool(f["_medicacion"]), key=f"{k}_med") else ""
         if CON_MEDICACION and f["tipo"] == RENDICION:
@@ -1155,7 +1234,13 @@ def _dialogo_editar(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
 
 
 def _render_cargar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
-    tipo = INGRESO  # en Cargar sólo hay ingresos: lo que sale de la caja es la rendición a Ramiro
+    if CON_SALIDAS:
+        que = st.segmented_control("Qué", ["Cobro", "Salida"], default="Cobro", key=f"{K}_n_que",
+                                   label_visibility="collapsed") or "Cobro"
+        if que == "Salida":
+            _render_salida(st, d, ctx)
+            return
+    tipo = INGRESO  # en Caja Administración sólo hay ingresos: lo que sale de la caja es la rendición
     with st.form(f"{K}_nuevo", clear_on_submit=True):
         c1, c2, c3 = st.columns([1, 1, 1])
         fe = c1.date_input("Fecha", value=ctx["hoy"], format="DD/MM/YYYY", key=f"{K}_n_fecha")
@@ -1187,6 +1272,42 @@ def _render_cargar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
                       f"Guardado. Recibo N° {nro(n)}: lo bajás con el botón de recibo en "
                       + (f"«{MERCADO_PAGO}». Queda pendiente hasta que {QUIEN} lo confirme." if medio == MERCADO_PAGO
                          else "«Caja»."))
+
+
+def _render_salida(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
+    """Caja Quirófano: pago al personal de una cirugía o compra en efectivo a un proveedor (sin comprobante)."""
+    v = st.session_state.get(f"{K}_s_v", 0)
+    tipo_s = st.segmented_control("Tipo de salida", TIPOS_SALIDA, default=TIPOS_SALIDA[0], key=f"{K}_s_tipo_{v}",
+                                  label_visibility="collapsed") or TIPOS_SALIDA[0]
+    c1, c2, c3 = st.columns([1, 1, 1])
+    fe = c1.date_input("Fecha", value=ctx["hoy"], format="DD/MM/YYYY", key=f"{K}_s_fecha_{v}")
+    mon = c2.selectbox("Moneda", MONEDAS, key=f"{K}_s_moneda_{v}",
+                       format_func=lambda m: "Pesos" if m == "ARS" else "Dólares")
+    imp = c3.number_input("Importe", min_value=0.0, step=1000.0, format="%.2f", key=f"{K}_s_importe_{v}")
+    quien = st.text_input("Proveedor" if tipo_s == "Proveedor" else "Quién recibe", key=f"{K}_s_quien_{v}",
+                          placeholder="NOMBRE DEL PROVEEDOR" if tipo_s == "Proveedor" else "APELLIDO NOMBRE")
+    cir = ""
+    if tipo_s in PERSONAL:
+        try:
+            agenda = ctx["leer"](TABLA_AGENDA)
+        except Exception:
+            agenda = None
+        ops = cirugias(agenda, ctx["hoy"]) + [SIN_CIRUGIA]
+        cir = st.selectbox("Cirugía", ops, index=None, key=f"{K}_s_cir_{v}", placeholder="Elegí la cirugía") or ""
+    con = st.text_input("Concepto" + (" (opcional)" if tipo_s in PERSONAL else ""), key=f"{K}_s_con_{v}",
+                        placeholder="Qué se compró" if tipo_s == "Proveedor" else "")
+    obs = st.text_input("Observaciones (opcional)", key=f"{K}_s_obs_{v}")
+    if st.button("Registrar salida", type="primary", use_container_width=True, key=f"{K}_s_ok_{v}"):
+        x, h, _, err = alta(ctx["leer"](TABLA), ctx["leer"](TABLA_HISTORIAL), usuario=ctx["usuario"], tipo=EGRESO,
+                            fecha_=fe, importe=imp, moneda=mon, concepto=con, observaciones=obs, pagado_a=quien,
+                            tipo_salida=tipo_s, cirugia=cir)
+        if err:
+            st.error(err)
+            return
+        mas = " Es más de lo que había en caja." if numero(imp) > saldo(d, mon) + 0.004 else ""
+        st.session_state[f"{K}_s_v"] = v + 1
+        _guardar_todo(st, ctx, [(TABLA, x), (TABLA_HISTORIAL, h)], f"Salida registrada: {dinero(numero(imp), mon)} a "
+                      f"{_txt(quien).upper()}.{mas}")
 
 
 def _render_rendir(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:

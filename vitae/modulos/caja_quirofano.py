@@ -1,7 +1,9 @@
 """Caja Quirófano (VM, sólo efectivo): igual que Caja Administración, pero de Vitae Medical.
 
 - Ingresos con recibo (numeración propia 00001…), pesos y dólares por separado (dólares con la cotización
-  del día escrita a mano). Lo único que sale es la **rendición a Germán** (usuario gvaldez).
+  del día escrita a mano). Sale la **rendición a Germán** (usuario gvaldez) y, desde dic-2026, las **salidas**:
+  pagos a instrumentadores, circulante o enfermera (con la cirugía de Agenda Quirófano) y compras en efectivo a
+  proveedores (no tocan Proveedores VM).
 - La rendición queda «pendiente de confirmar» hasta que Germán toca «Recibido»; recién ahí entra como ingreso
   en **Caja VM** (concepto «RENDICIÓN CAJA QUIRÓFANO», con la referencia de la rendición; nunca dos veces).
 - Mismo historial de cambios, anulaciones, análisis mes a mes e importación de Excel que Caja Administración.
@@ -30,6 +32,7 @@ CONFIG: dict[str, Any] = {
     "prefijo_id": "CQ",
     "clave": "cq",
     "concepto_rendicion": "RENDICIÓN CAJA QUIRÓFANO",
+    "salidas": True,  # pagos al personal de la cirugía y compras a proveedores en efectivo (Ramiro, dic-2026)
 }
 USUARIOS_RENDICION = {"gvaldez"}  # a quien se le rinde (además, rchar ve y corrige todo)
 
