@@ -389,4 +389,4 @@ GALICIA = bm.Cuenta(nombre="Banco Galicia VM", banco="Banco Galicia", empresa="V
                     lector=leer_extracto, archivo="Extracto del Banco Galicia (Movimientos, Excel)",
                     tipos=("xlsx", "xls", "csv"), rubros_cobro=(bm.R_OS, bm.R_CMS), proveedores=TABLA_PROVEEDORES,
                     tabla_pagos_banco=TABLA_PAGOS, caja="caja_vm",
-                    secciones_extra=("Pagos a proveedores",), importador=importar, desde=DESDE)
+                    secciones_extra=("Pagos a proveedores",), importador=importar, desde=DESDE, planilla=True)

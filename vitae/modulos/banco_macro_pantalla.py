@@ -22,6 +22,8 @@ def secciones(cu: bm.Cuenta) -> list[str]:
         s[s.index("Pases con las cajas")] = "Pases con la caja"
     for extra in cu.secciones_extra:
         s.insert(s.index("Importar"), extra)
+    if cu.planilla:
+        s.insert(0, "Planilla")
     return s
 _COLOR = {"Sin asociar": "🟡", bm.ASOCIADO: "🟢", bm.REVISADO: "⚪"}
 
@@ -48,6 +50,9 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
     seccion = st.segmented_control("Sección", SECCIONES, key=f"{K}_sec", label_visibility="collapsed") or SECCIONES[0]
     if seccion == "Importar":
         _importar(st, ctx, raw)
+        return
+    if seccion == "Planilla":
+        _planilla(st, ctx, raw)
         return
     if m.empty:
         st.info("Todavía no se importó ningún extracto del banco.")
@@ -114,6 +119,44 @@ def _mes_txt(mes: str) -> str:
     nombres = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
                "noviembre", "diciembre"]
     return f"{nombres[int(mes[5:]) - 1].capitalize()} {mes[:4]}"
+
+
+# ---------------------------------------------------------------------------
+# Planilla (como la de la caja, con «Quién» y la observación de cada movimiento)
+# ---------------------------------------------------------------------------
+def _planilla(st: Any, ctx: dict[str, Any], raw: pd.DataFrame | None) -> None:
+    from vitae.modulos import caja as cj
+
+    cu = ctx["cu"]
+    K = cu.k
+    d = cj.preparar(raw) if isinstance(raw, pd.DataFrame) else pd.DataFrame()
+    if d.empty:
+        st.info("Todavía no hay movimientos.")
+        return
+    meses = [x for x in cj.meses(d) if x != cj.SIN_FECHA]
+    if not meses:
+        st.info("Todavía no hay movimientos con fecha.")
+        return
+    c1, c2 = st.columns([1, 1.6])
+    mes = c1.selectbox("Mes", meses, key=f"{K}_pl_mes", format_func=_mes_txt, label_visibility="collapsed")
+    buscar = c2.text_input("Buscar", key=f"{K}_pl_b", placeholder="Concepto, quién u observación",
+                           label_visibility="collapsed")
+    r = cj.resumen_mes(d, mes, "ARS")
+    _kpis([("Saldo inicial", bm.pesos(r["inicial"]), f"1/{int(mes[5:])}/{mes[:4]}", "#8A7F85"),
+           ("Entradas", bm.pesos(r["entradas"]), _mes_txt(mes), "#2F7D4F"),
+           ("Salidas", bm.pesos(r["salidas"]), f"{r['movimientos']} movimientos", "#A33B4C"),
+           ("Saldo", bm.pesos(r["saldo"]), "", "#8C2853")])
+
+    def anotar(fila: Any, texto: str, quien: str | None = None) -> None:
+        try:
+            nuevo = cj.poner_observacion(raw, fila, texto, quien)
+        except ValueError as exc:
+            st.error(str(exc))
+            return
+        _guardar(st, ctx, [(cu.tabla, nuevo)], "Guardado.")
+
+    cj.mostrar_planilla(d, mes, "ARS", tabla=cu.tabla, k=f"{K}_", clave="pl", buscar=buscar,
+                        titulo=f"{cu.banco} · pesos", col_quien="Quién", anotar=anotar, con_quien=True)
 
 
 # ---------------------------------------------------------------------------

@@ -175,8 +175,9 @@ def observacion_visible(valor: Any) -> str:
     return re.sub(r"\s{2,}", " ", _MARCA.sub(" ", _texto(valor))).strip(" ·-")
 
 
-def poner_observacion(raw: pd.DataFrame, fila: Any, texto: str) -> pd.DataFrame:
-    """Cambia la observación de un movimiento conservando las marcas internas. → la pestaña completa."""
+def poner_observacion(raw: pd.DataFrame, fila: Any, texto: str, quien: str | None = None) -> pd.DataFrame:
+    """Cambia la observación de un movimiento conservando las marcas internas (y, si viene, «Quién»).
+    → la pestaña completa."""
     if raw is None or fila not in raw.index:
         raise ValueError("No se encontró el movimiento.")
     out, cols = asegurar_columnas(raw, ("observaciones",))
@@ -184,6 +185,8 @@ def poner_observacion(raw: pd.DataFrame, fila: Any, texto: str) -> pd.DataFrame:
     marcas = " ".join(_MARCA.findall(_texto(out.at[fila, c])))
     limpio = re.sub(r"\s+", " ", str(texto or "")).strip()
     out.at[fila, c] = f"{marcas} {limpio}".strip()
+    if quien is not None:
+        out.at[fila, cols["quien"]] = re.sub(r"\s+", " ", str(quien)).strip().upper()
     return out
 
 
@@ -1402,8 +1405,9 @@ def _dialogo_recibo(d: pd.DataFrame, fila: Any, tabla: str, k: str) -> None:
     st.dialog("Recibo de pago", width="medium")(cuerpo)()
 
 
-def _dialogo_observacion(d: pd.DataFrame, fila: Any, k: str, anotar: Callable[[Any, str], Any]) -> None:
-    """Escribir o cambiar la observación de un movimiento."""
+def _dialogo_observacion(d: pd.DataFrame, fila: Any, k: str, anotar: Callable[..., Any],
+                         con_quien: bool = False) -> None:
+    """Escribir o cambiar la observación de un movimiento (en los bancos, también «Quién»)."""
     if fila not in d.index:
         return
     r = d.loc[fila]
@@ -1414,16 +1418,19 @@ def _dialogo_observacion(d: pd.DataFrame, fila: Any, k: str, anotar: Callable[[A
         importe = dinero(r["_entrada"] or r["_salida"], r["_moneda"])
         st.markdown(f"**{html.escape(str(r['_concepto'] or '(sin descripción)'))}** · {fecha} · "
                     f"{'+' if r['_entrada'] else '−'}{importe}" + (f" · {html.escape(str(r['_quien']))}" if r["_quien"] else ""))
+        quien = st.text_input("Quién", value=str(r["_quien"] or ""), key=f"{kk}quien") if con_quien else None
         texto = st.text_area("Observación", value=observacion_visible(r["_obs"]), key=f"{kk}txt", height=110)
-        if st.button("Guardar observación", type="primary", icon=":material/save:", key=f"{kk}ok",
-                     use_container_width=True):
-            anotar(fila, texto)
+        if st.button("Guardar", type="primary", icon=":material/save:", key=f"{kk}ok", use_container_width=True):
+            if con_quien:
+                anotar(fila, texto, quien)
+            else:
+                anotar(fila, texto)
 
     st.dialog("Observación del movimiento", width="medium")(cuerpo)()
 
 
 def mostrar_planilla(d: pd.DataFrame, mes: str, moneda: str = "ARS", *, tabla: str, k: str, clave: str,
-                     anotar: Callable[[Any, str], Any] | None = None, **opciones: Any) -> None:
+                     anotar: Callable[..., Any] | None = None, con_quien: bool = False, **opciones: Any) -> None:
     """La planilla del mes; en las cajas, cada entrada lleva un botón para sacar el recibo de pago en PDF. En las
     cajas con observación (``TABLAS_CON_OBSERVACION``) va la columna Observación y, con ``anotar`` (sólo
     administradores), un botón por movimiento para escribirla."""
@@ -1463,7 +1470,7 @@ def mostrar_planilla(d: pd.DataFrame, mes: str, moneda: str = "ARS", *, tabla: s
     if abrir is not None:
         _dialogo_recibo(d, abrir, tabla, k)
     if anotar_fila is not None:
-        _dialogo_observacion(d, anotar_fila, k, anotar)
+        _dialogo_observacion(d, anotar_fila, k, anotar, con_quien=con_quien)
 
 
 def _editar_frascos_fondo(d: pd.DataFrame, metas: pd.DataFrame | None, tabla: str, k: str, version: int,
