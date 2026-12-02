@@ -32,7 +32,6 @@ TABLA_COBROS = "banco_galicia_cobros"
 TABLA_PAGOS = "banco_galicia_pagos"
 TABLA_PROVEEDORES = "cuenta_corriente_vm"
 DESDE = pd.Timestamp("2026-12-01")
-CUIT_VMR = "30712500006"  # Vitae Medicina Reproductiva: lo que entra de VMR no es ingreso de VM
 COLS_PAGOS = ["id", "banco_clave", "fecha", "importe", "proveedor", "cuit", "pagos", "estado", "nota", "usuario",
               "creado_el", "anulado_por", "anulado_el"]
 REGISTRADO, REVISADO, ANULADO = "Registrado", "Revisado", "Anulado"
@@ -61,7 +60,7 @@ def rubro_de(codigo: Any, descripcion: Any, quien: Any, importe: float, cuit: st
     d, q = _norm(descripcion), _norm(quien)
     if cuit and cuit_empresa and cuit == cuit_empresa:
         return bm.R_PROPIA
-    if cuit == CUIT_VMR or q.startswith("vitae medicina"):
+    if q.startswith("vitae medicina"):  # Vitae Medicina Reproductiva: otra empresa, no es ingreso de VM
         return bm.R_VMR
     if c == "907213" or "deb autom" in d:  # débito automático: según a quién
         if q.startswith("afip") or q.startswith("arca"):
