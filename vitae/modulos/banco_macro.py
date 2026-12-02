@@ -935,6 +935,7 @@ class Cuenta:
     secciones_extra: tuple[str, ...] = field(default_factory=tuple)
     importador: Callable[..., tuple[pd.DataFrame, int]] | None = None  # None = ``importar``
     desde: Any = None        # el extracto manda desde esta fecha (lo anterior del archivo no se importa)
+    planilla: bool = False   # detalle del mes como la caja, con Quién y Observación editables
 
 
 MACRO = Cuenta(nombre="Banco Macro VMR", banco="Banco Macro", empresa="VMR", tabla=TABLA, tabla_cobros=TABLA_COBROS,
