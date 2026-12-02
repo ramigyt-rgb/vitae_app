@@ -163,6 +163,30 @@ def asegurar_columnas(raw: pd.DataFrame, extra: tuple[str, ...] = ()) -> tuple[p
     return out, cols  # type: ignore[return-value]
 
 
+# Marcas que la app deja en «observaciones» para vincular el movimiento (pagos de proveedores, rendiciones, crio,
+# medicamentos, banco, moneda). No se muestran como observación y nunca se borran al editarla.
+_MARCA = re.compile(r"\[(?:[A-Z]+:[^\]]*|[A-Z]{2}-[A-Za-z0-9-]+|USD|ARS)\]")
+# Cajas donde cada movimiento lleva su observación en una columna, editable por administradores (Ramiro, dic-2026)
+TABLAS_CON_OBSERVACION = {"caja_vm", "banco_galicia_vm"}
+
+
+def observacion_visible(valor: Any) -> str:
+    """La observación tal como la escribió alguien (sin las marcas internas de la app)."""
+    return re.sub(r"\s{2,}", " ", _MARCA.sub(" ", _texto(valor))).strip(" ·-")
+
+
+def poner_observacion(raw: pd.DataFrame, fila: Any, texto: str) -> pd.DataFrame:
+    """Cambia la observación de un movimiento conservando las marcas internas. → la pestaña completa."""
+    if raw is None or fila not in raw.index:
+        raise ValueError("No se encontró el movimiento.")
+    out, cols = asegurar_columnas(raw, ("observaciones",))
+    c = cols["observaciones"]
+    marcas = " ".join(_MARCA.findall(_texto(out.at[fila, c])))
+    limpio = re.sub(r"\s+", " ", str(texto or "")).strip()
+    out.at[fila, c] = f"{marcas} {limpio}".strip()
+    return out
+
+
 def normalizar_rubro(valor: Any) -> str:
     t = _sin_acentos(valor)
     if not t:
@@ -1187,6 +1211,11 @@ _CSS = """
 .cj-num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .cj-ent{color:#2F7D4F}.cj-sal{color:#A33B4C}.cj-sdo{color:#6E6268;font-size:.82rem}
 .cj-quien{color:#5D5258;font-size:.8rem;text-align:right;overflow-wrap:anywhere}
+.cj-cols.cj-o,.cj-row.cj-o{grid-template-columns:86px minmax(0,1.25fr) 118px 118px 118px 130px minmax(0,1fr)}
+.cj-obs{color:#5D5258;font-size:.8rem;min-width:0;overflow-wrap:anywhere;padding-left:.7rem;border-left:1px solid #EFE7EB;
+ align-self:stretch;display:flex;align-items:center}
+.cj-cols.cj-o>div:last-child{padding-left:.7rem}
+.cj-ini .cj-obs,.cj-tot .cj-obs,.cj-saldo .cj-obs{border-left:0}
 .cj-ini{background:#FBF8FA;font-weight:650}
 .cj-tot{background:#F3EEF1;font-weight:650;border-top:1px solid #E2D8DD}
 .cj-saldo{background:#5E1A39;color:#fff;font-weight:700}
@@ -1197,7 +1226,8 @@ _CSS = """
 @media (max-width: 640px){
  .cj-cols{display:none}
  .cj-row{grid-template-columns:minmax(0,1fr) auto;gap:.1rem .6rem;padding:.5rem .7rem}
- .cj-row .cj-fecha,.cj-row .cj-quien,.cj-row .cj-sdo,.cj-row .cj-col-ent,.cj-row .cj-col-sal{display:none}
+ .cj-row .cj-fecha,.cj-row .cj-quien,.cj-row .cj-sdo,.cj-row .cj-col-ent,.cj-row .cj-col-sal,.cj-row .cj-obs{display:none}
+ .cj-cols.cj-o,.cj-row.cj-o{grid-template-columns:minmax(0,1fr) auto}
  .cj-row .cj-movil{display:block}
  .cj-meta{display:block;grid-column:1 / -1;font-size:.74rem;color:#8A7F85}
  .cj-saldo .cj-meta,.cj-tot .cj-meta{color:inherit;opacity:.85}
@@ -1212,6 +1242,9 @@ div[class*="st-key-cjblk_"] div[data-testid="stMarkdownContainer"],div[class*="s
  margin:0 !important;padding:0 !important}
 div[class*="st-key-cjblk_"] div[data-testid="stMarkdownContainer"] p{margin:0}
 .cj-pad-rec .cj-titulo,.cj-pad-rec .cj-cols,.cj-pad-rec .cj-row{padding-right:calc(.9rem + 40px)}
+.cj-pad-rec.cj-pad-2 .cj-titulo,.cj-pad-rec.cj-pad-2 .cj-cols,.cj-pad-rec.cj-pad-2 .cj-row{padding-right:calc(.9rem + 80px)}
+div[class*="st-key-cjrm_"] div[data-testid="stColumn"]:not(:first-child){flex:0 0 40px !important;width:40px !important;
+ max-width:40px !important}
 div[class*="st-key-cjrm_"]{border-top:1px solid #F1ECEF}
 div[class*="st-key-cjrm_"] .cj-row{border-top:0;background:transparent !important}
 div[class*="st-key-cjrm_"] div[data-testid="stHorizontalBlock"]{gap:0 !important;flex-wrap:nowrap !important}
@@ -1219,33 +1252,37 @@ div[class*="st-key-cjrm_"] div[data-testid="stColumn"]{min-width:0 !important}
 div[class*="st-key-cjrm_"] div[data-testid="stColumn"]:first-child{flex:1 1 auto !important;width:auto !important}
 div[class*="st-key-cjrm_"] div[data-testid="stColumn"]:last-child{flex:0 0 40px !important;width:40px !important;
  max-width:40px !important}
-div[class*="st-key-cjrec_"]{display:flex;justify-content:center}
-div[class*="st-key-cjrec_"] button{min-height:1.8rem;height:1.8rem;width:1.8rem;padding:0;border-radius:7px;color:#8C2853}
-div[class*="st-key-cjrec_"] button:hover{background:#F7E9EF;color:#5E1A39}
+div[class*="st-key-cjrec_"],div[class*="st-key-cjobs_"]{display:flex;justify-content:center}
+div[class*="st-key-cjrec_"] button,div[class*="st-key-cjobs_"] button{min-height:1.8rem;height:1.8rem;width:1.8rem;padding:0;
+ border-radius:7px;color:#8C2853}
+div[class*="st-key-cjrec_"] button:hover,div[class*="st-key-cjobs_"] button:hover{background:#F7E9EF;color:#5E1A39}
 </style>
 """
 
 
 def _fila(fecha: str, desc: str, ent: str, sal: str, sdo: str, quien: str, *, clase: str = "",
-          estilo: str = "", movil: str = "", meta: str = "", nota: str = "") -> str:
+          estilo: str = "", movil: str = "", meta: str = "", nota: str = "", obs: str | None = None) -> str:
+    """Un renglón de la planilla. Con ``obs`` (aunque sea "") lleva la columna Observación a la derecha de Quién."""
     e = html.escape
-    nota_html = f"<small>{e(nota)}</small>" if nota else ""
-    return (f'<div class="cj-row {clase}" style="{estilo}">'
+    nota_html = f"<small>{e(nota)}</small>" if nota and obs is None else ""
+    col_obs = f'<div class="cj-obs">{e(obs)}</div>' if obs is not None else ""
+    return (f'<div class="cj-row {clase}{" cj-o" if obs is not None else ""}" style="{estilo}">'
             f'<div class="cj-fecha">{e(fecha)}</div><div class="cj-desc">{e(desc)}{nota_html}</div>'
             f'<div class="cj-num cj-ent cj-col-ent">{ent}</div><div class="cj-num cj-sal cj-col-sal">{sal}</div>'
-            f'<div class="cj-num cj-sdo">{sdo}</div><div class="cj-quien">{e(quien)}</div>'
+            f'<div class="cj-num cj-sdo">{sdo}</div><div class="cj-quien">{e(quien)}</div>{col_obs}'
             f'<div class="cj-num cj-movil">{movil}</div><div class="cj-meta">{e(meta)}</div></div>')
 
 
 def planilla_html(d: pd.DataFrame, mes: str, moneda: str = "ARS", *, rubro: str | None = None,
-                  buscar: str = "", titulo: str = "", col_quien: str = "Quién") -> str:
-    cab, filas, pie = planilla_partes(d, mes, moneda, rubro=rubro, buscar=buscar, titulo=titulo, col_quien=col_quien)
+                  buscar: str = "", titulo: str = "", col_quien: str = "Quién", con_obs: bool = False) -> str:
+    cab, filas, pie = planilla_partes(d, mes, moneda, rubro=rubro, buscar=buscar, titulo=titulo, col_quien=col_quien,
+                                      con_obs=con_obs)
     return '<div class="cj-tabla">' + cab + "".join(f[1] for f in filas) + pie + "</div>"
 
 
 def planilla_partes(d: pd.DataFrame, mes: str, moneda: str = "ARS", *, rubro: str | None = None,
-                    buscar: str = "", titulo: str = "",
-                    col_quien: str = "Quién") -> tuple[str, list[tuple[Any, str, bool, str]], str]:
+                    buscar: str = "", titulo: str = "", col_quien: str = "Quién",
+                    con_obs: bool = False) -> tuple[str, list[tuple[Any, str, bool, str]], str]:
     """(encabezado, [(índice de la fila, html, ¿lleva recibo?, color de fondo)], pie) de la planilla del mes."""
     r = resumen_mes(d, mes, moneda)
     m_ = _movs(d)
@@ -1264,14 +1301,17 @@ def planilla_partes(d: pd.DataFrame, mes: str, moneda: str = "ARS", *, rubro: st
     if titulo:
         partes.append(f'<div class="cj-titulo"><b>{html.escape(titulo)}</b>'
                       f'<span>{r["movimientos"]} movimientos · saldo {din(r["saldo"])}</span></div>')
-    partes.append('<div class="cj-cols"><div>Fecha</div><div>Descripción</div><div style="text-align:right">Entrada</div>'
+    vacia = "" if con_obs else None  # renglones sin observación (saldo inicial, totales): la columna, vacía
+    partes.append(f'<div class="cj-cols{" cj-o" if con_obs else ""}"><div>Fecha</div><div>Descripción</div>'
+                  '<div style="text-align:right">Entrada</div>'
                   '<div style="text-align:right">Salida</div><div style="text-align:right">Saldo</div>'
-                  f'<div style="text-align:right">{html.escape(col_quien)}</div></div>')
+                  f'<div style="text-align:right">{html.escape(col_quien)}</div>'
+                  + ("<div>Observación</div>" if con_obs else "") + "</div>")
     inicio = pd.Period(mes, freq="M").start_time if mes != SIN_FECHA else None
     corrido = r["inicial"]
     if not filtrado and mes != SIN_FECHA:
         partes.append(_fila(f"{inicio.day}/{inicio.month}/{inicio.year}", "SALDO INICIAL", din(r["inicial"]), "", "", "",
-                            clase="cj-ini", movil=din(r["inicial"]), meta=f"{inicio:%d/%m/%Y}"))
+                            clase="cj-ini", movil=din(r["inicial"]), meta=f"{inicio:%d/%m/%Y}", obs=vacia))
     for _, f in filas.iterrows():
         corrido += f["_entrada"] - f["_salida"]
         fecha = f"{f['_fecha'].day}/{f['_fecha'].month}/{f['_fecha'].year}" if pd.notna(f["_fecha"]) else "—"
@@ -1279,11 +1319,14 @@ def planilla_partes(d: pd.DataFrame, mes: str, moneda: str = "ARS", *, rubro: st
                   if f["_rubro"] != GENERAL else "")
         movil = (f'<span class="cj-ent">+{din(f["_entrada"])}</span>' if f["_entrada"] else "") + \
                 (f'<span class="cj-sal">−{din(f["_salida"])}</span>' if f["_salida"] else "")
-        meta = " · ".join(x for x in (fecha, f["_quien"], f["_rubro"] if f["_rubro"] != GENERAL else "") if x)
+        obs_f = observacion_visible(f["_obs"]) if con_obs else None
+        meta = " · ".join(x for x in (fecha, f["_quien"], f["_rubro"] if f["_rubro"] != GENERAL else "", obs_f or "")
+                          if x)
         filas_html.append((f.name, _fila(fecha, f["_concepto"] or "(sin descripción)",
                                          din(f["_entrada"]) if f["_entrada"] else "",
                                          din(f["_salida"]) if f["_salida"] else "", "" if filtrado else din(corrido),
-                                         f["_quien"], estilo=estilo, movil=movil, meta=meta, nota=f["_obs"]),
+                                         f["_quien"], estilo=estilo, movil=movil, meta=meta, nota=f["_obs"],
+                                         obs=obs_f),
                            bool(f["_entrada"] > 0.004 and not f["_transferencia"]),
                            FONDO_RUBRO[f["_rubro"]] if f["_rubro"] != GENERAL else ""))
     cabecera = "".join(partes)
@@ -1291,12 +1334,13 @@ def planilla_partes(d: pd.DataFrame, mes: str, moneda: str = "ARS", *, rubro: st
     if filtrado:
         ent, sal = float(filas["_entrada"].sum()), float(filas["_salida"].sum())
         partes.append(_fila("", f"TOTAL ({len(filas)})", din(ent), din(sal), "", "", clase="cj-tot",
-                            movil=din(ent - sal), meta=f"Entradas {din(ent)} · Salidas {din(sal)}"))
+                            movil=din(ent - sal), meta=f"Entradas {din(ent)} · Salidas {din(sal)}", obs=vacia))
     else:
         tot_e = r["inicial"] + r["entradas"]
         partes.append(_fila("", "TOTAL", din(tot_e), din(r["salidas"]), "", "", clase="cj-tot",
-                            movil="", meta=f"Entradas {din(tot_e)} · Salidas {din(r['salidas'])}"))
-        partes.append(_fila("", "SALDO", din(r["saldo"]), "", "", "", clase="cj-saldo", movil=din(r["saldo"])))
+                            movil="", meta=f"Entradas {din(tot_e)} · Salidas {din(r['salidas'])}", obs=vacia))
+        partes.append(_fila("", "SALDO", din(r["saldo"]), "", "", "", clase="cj-saldo", movil=din(r["saldo"]),
+                            obs=vacia))
     return cabecera, filas_html, "".join(partes)
 
 
@@ -1357,35 +1401,68 @@ def _dialogo_recibo(d: pd.DataFrame, fila: Any, tabla: str, k: str) -> None:
     st.dialog("Recibo de pago", width="medium")(cuerpo)()
 
 
+def _dialogo_observacion(d: pd.DataFrame, fila: Any, k: str, anotar: Callable[[Any, str], Any]) -> None:
+    """Escribir o cambiar la observación de un movimiento."""
+    if fila not in d.index:
+        return
+    r = d.loc[fila]
+    kk = f"{k}obs_{fila}_"
+
+    def cuerpo() -> None:
+        fecha = f"{r['_fecha']:%d/%m/%Y}" if pd.notna(r["_fecha"]) else "Sin fecha"
+        importe = dinero(r["_entrada"] or r["_salida"], r["_moneda"])
+        st.markdown(f"**{html.escape(str(r['_concepto'] or '(sin descripción)'))}** · {fecha} · "
+                    f"{'+' if r['_entrada'] else '−'}{importe}" + (f" · {html.escape(str(r['_quien']))}" if r["_quien"] else ""))
+        texto = st.text_area("Observación", value=observacion_visible(r["_obs"]), key=f"{kk}txt", height=110)
+        if st.button("Guardar observación", type="primary", icon=":material/save:", key=f"{kk}ok",
+                     use_container_width=True):
+            anotar(fila, texto)
+
+    st.dialog("Observación del movimiento", width="medium")(cuerpo)()
+
+
 def mostrar_planilla(d: pd.DataFrame, mes: str, moneda: str = "ARS", *, tabla: str, k: str, clave: str,
-                     **opciones: Any) -> None:
-    """La planilla del mes; en las cajas, cada entrada lleva un botón para sacar el recibo de pago en PDF."""
-    if not str(tabla).startswith("caja_"):
+                     anotar: Callable[[Any, str], Any] | None = None, **opciones: Any) -> None:
+    """La planilla del mes; en las cajas, cada entrada lleva un botón para sacar el recibo de pago en PDF. En las
+    cajas con observación (``TABLAS_CON_OBSERVACION``) va la columna Observación y, con ``anotar`` (sólo
+    administradores), un botón por movimiento para escribirla."""
+    con_obs = str(tabla).lower() in TABLAS_CON_OBSERVACION
+    opciones["con_obs"] = con_obs
+    con_recibo = str(tabla).startswith("caja_")
+    if not con_recibo and anotar is None:
         st.markdown(planilla_html(d, mes, moneda, **opciones), unsafe_allow_html=True)
         return
     cab, filas, pie = planilla_partes(d, mes, moneda, **opciones)
-    if not any(f[2] for f in filas):
+    hay_recibo = con_recibo and any(f[2] for f in filas)
+    if not hay_recibo and (anotar is None or not filas):
         st.markdown('<div class="cj-tabla">' + cab + "".join(f[1] for f in filas) + pie + "</div>",
                     unsafe_allow_html=True)
         return
+    botones = int(hay_recibo) + int(anotar is not None)
+    pad = "cj-pad-rec cj-pad-2" if botones == 2 else "cj-pad-rec"
     bloque = re.sub(r"[^A-Za-z0-9_]+", "_", f"{k}{clave}_{moneda}")
-    # Encabezado y totales de ancho completo (con lugar a la derecha para la columna del botón);
-    # cada movimiento, una fila con su botón, pintada entera con el color del rubro.
+    # Encabezado y totales de ancho completo (con lugar a la derecha para la columna de los botones);
+    # cada movimiento, una fila con sus botones, pintada entera con el color del rubro.
     colores = "".join(f'div.st-key-cjrm_{bloque}_{i}{{background:{f[3]}}}' for i, f in enumerate(filas) if f[3])
-    abrir = None
+    abrir, anotar_fila = None, None
     with st.container(key=f"cjblk_{bloque}"):
-        st.markdown(f'<style>{colores}</style><div class="cj-pad-rec">{cab}</div>' if colores
-                    else f'<div class="cj-pad-rec">{cab}</div>', unsafe_allow_html=True)
+        st.markdown(f'<style>{colores}</style><div class="{pad}">{cab}</div>' if colores
+                    else f'<div class="{pad}">{cab}</div>', unsafe_allow_html=True)
         for i, (idx, h, rec, _) in enumerate(filas):
             with st.container(key=f"cjrm_{bloque}_{i}"):
-                a, b = st.columns([1, 0.04], vertical_alignment="center")
-                a.markdown(h, unsafe_allow_html=True)
-                if rec and b.button("", icon=":material/receipt_long:", key=f"cjrec_{bloque}_{i}", type="tertiary",
-                                    help="Recibo de pago (PDF)"):
+                cols = st.columns([1] + [0.04] * botones, vertical_alignment="center")
+                cols[0].markdown(h, unsafe_allow_html=True)
+                if hay_recibo and rec and cols[1].button("", icon=":material/receipt_long:", key=f"cjrec_{bloque}_{i}",
+                                                         type="tertiary", help="Recibo de pago (PDF)"):
                     abrir = idx
-        st.markdown(f'<div class="cj-pad-rec">{pie}</div>', unsafe_allow_html=True)
+                if anotar is not None and cols[-1].button("", icon=":material/edit_note:", key=f"cjobs_{bloque}_{i}",
+                                                          type="tertiary", help="Observación"):
+                    anotar_fila = idx
+        st.markdown(f'<div class="{pad}">{pie}</div>', unsafe_allow_html=True)
     if abrir is not None:
         _dialogo_recibo(d, abrir, tabla, k)
+    if anotar_fila is not None:
+        _dialogo_observacion(d, anotar_fila, k, anotar)
 
 
 def _editar_frascos_fondo(d: pd.DataFrame, metas: pd.DataFrame | None, tabla: str, k: str, version: int,
@@ -1793,14 +1870,27 @@ def render_caja(
         else:
             rubro = "Todos"
             buscar = st.text_input("Buscar", key=f"{k}buscar", placeholder=et["buscar"])
+        anotar = None
+        if tabla in TABLAS_CON_OBSERVACION and es_admin:  # observación de cada movimiento: sólo administradores
+
+            def anotar(fila: Any, texto: str) -> None:
+                try:
+                    nuevo = poner_observacion(raw, fila, texto)
+                except ValueError as exc:
+                    st.error(str(exc))
+                    return
+                _guardar(nuevo, "Observación guardada.", mes)
+
         mostrar_planilla(d, mes, "ARS", tabla=tabla, k=k, clave=f"v_{vista}", rubro=None if rubro == "Todos" else rubro,
-                         buscar=buscar, titulo=f"{vista} · pesos" if multi else et["pesos"], col_quien=et["quien"])
+                         buscar=buscar, titulo=f"{vista} · pesos" if multi else et["pesos"], col_quien=et["quien"],
+                         anotar=anotar)
         lb_usd = libro(d, "USD")
         ru = resumen_mes(d, mes, "USD")
         if ru["movimientos"] or abs(ru["inicial"]) > 0.004:
             mostrar_planilla(d, mes, "USD", tabla=tabla, k=k, clave=f"v_{vista}",
                              rubro=None if rubro == "Todos" else rubro, buscar=buscar,
-                             titulo=f"{vista} · dólares" if multi else et["dolares"], col_quien=et["quien"])
+                             titulo=f"{vista} · dólares" if multi else et["dolares"], col_quien=et["quien"],
+                             anotar=anotar)
         elif mes != SIN_FECHA:
             ultimo = dinero(lb_usd["saldo"].iloc[-1], "USD") if not lb_usd.empty else "US$ 0,00"
             st.markdown(f'<div class="cj-usd-vacio"><b>{et["dolares"]}</b> · sin movimientos este mes · saldo {ultimo}</div>',
