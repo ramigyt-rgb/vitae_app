@@ -15,6 +15,7 @@ Medicamentos Fertilidad).
 from __future__ import annotations
 
 import io
+import re
 import unicodedata
 from datetime import datetime
 from typing import Any, Callable
@@ -28,7 +29,7 @@ LISTAS = ["Descartables", "Medicamentos", "Suturas"]
 SECTORES = {"Quirófano": "quirofano", "Farmacia": "farmacia"}
 TIPO = "Recuento"
 K = "farm_rec"
-COLS = ["_k", "Artículo", "Lote", "Vence", "Sistema", "Contado"]
+COLS = ["_k", "Artículo", "Lote", "Vence", "Modificado", "Sistema", "Contado"]
 
 _MEDICAMENTOS = {"medicamentos", "anestesia", "antibioticos", "analgesicos y antiinflamatorios", "soluciones y sueros"}
 
@@ -91,11 +92,29 @@ def articulos(stock: pd.DataFrame, lista: str) -> pd.DataFrame:
     return x.sort_values("articulo", key=lambda s: s.map(_norm), kind="stable").reset_index(drop=True)
 
 
-def filas_base(stock: pd.DataFrame, lotes: pd.DataFrame, sector: str, lista: str) -> pd.DataFrame:
+def fecha_corta(v: Any) -> str:
+    """«2026-12-02 11:20:05» (o 2/12/2026) → «02/12/2026»; vacío si no es una fecha."""
+    t = "" if _vacio(v) else str(v).strip()
+    if not t:
+        return ""
+    try:
+        f = pd.to_datetime(t, format="ISO8601") if re.match(r"^\d{4}-\d{2}-\d{2}", t) else \
+            pd.to_datetime(t, dayfirst=True)
+    except (ValueError, TypeError):
+        return ""
+    return "" if pd.isna(f) else f.strftime("%d/%m/%Y")
+
+
+def filas_base(stock: pd.DataFrame, lotes: pd.DataFrame, sector: str, lista: str,
+               guardados: pd.DataFrame | None = None) -> pd.DataFrame:
     """Un renglón por lote (los lotes ya conciliados con el stock) de los artículos activos de la lista. Un artículo
-    sin stock aparece igual (con 0) para poder contarlo."""
+    sin stock aparece igual (con 0) para poder contarlo. «Modificado» = cuándo se tocó por última vez el lote guardado
+    (``guardados``, la pestaña tal cual); si todavía no está guardado, la última actualización del artículo."""
     a = articulos(stock, lista)
-    cols = ["_k", "id_lote", "id_articulo", "Artículo", "Unidad", "Mínimo", "Lote", "Vence", "vencimiento", "Sistema"]
+    cols = ["_k", "id_lote", "id_articulo", "Artículo", "Unidad", "Mínimo", "Lote", "Vence", "vencimiento", "Modificado",
+            "Sistema"]
+    g0 = fl.normalizar(guardados) if isinstance(guardados, pd.DataFrame) and len(guardados) else fl.normalizar(None)
+    fecha_lote = dict(zip(g0["id"], g0["actualizado_el"]))
     if a.empty:
         return pd.DataFrame(columns=cols)
     lt = lotes[(lotes["sector"] == sector) & lotes["id_articulo"].isin(set(a["id_articulo"].astype(str)))] \
@@ -105,16 +124,18 @@ def filas_base(stock: pd.DataFrame, lotes: pd.DataFrame, sector: str, lista: str
         aid = str(r["id_articulo"])
         g = fl._orden_fefo(lt[lt["id_articulo"] == aid]) if len(lt) else lt
         minimo = _num(r.get(f"stock_minimo_{sector}"))
+        del_articulo = fecha_corta(r.get("ultima_actualizacion"))
         if len(g):
             for _, x in g.iterrows():
                 filas.append({"_k": x["id"], "id_lote": x["id"], "id_articulo": aid, "Artículo": r["articulo"],
                               "Unidad": r.get("unidad", ""), "Mínimo": minimo, "Lote": x["lote"],
                               "Vence": fl.venc_txt(x["vencimiento"]), "vencimiento": x["vencimiento"],
+                              "Modificado": fecha_corta(fecha_lote.get(x["id"])) or del_articulo,
                               "Sistema": float(x["cantidad"])})
         else:
             filas.append({"_k": f"A:{aid}", "id_lote": "", "id_articulo": aid, "Artículo": r["articulo"],
                           "Unidad": r.get("unidad", ""), "Mínimo": minimo, "Lote": "", "Vence": "", "vencimiento": "",
-                          "Sistema": 0.0})
+                          "Modificado": del_articulo, "Sistema": 0.0})
     return pd.DataFrame(filas, columns=cols)
 
 
@@ -144,12 +165,12 @@ def vista(base: pd.DataFrame, pend: dict[str, Any], filtro: str = "") -> pd.Data
         if r["_k"] in borrados:
             continue
         v = {"_k": r["_k"], "Artículo": r["Artículo"], "Lote": r["Lote"], "Vence": r["Vence"],
-             "Sistema": float(r["Sistema"]), "Contado": float(r["Sistema"])}
+             "Modificado": r.get("Modificado", ""), "Sistema": float(r["Sistema"]), "Contado": float(r["Sistema"])}
         v.update(pend["cambios"].get(r["_k"], {}))
         if _coincide(v, filtro):
             filas.append(v)
     for k, v in pend["nuevos"].items():
-        fila = {"_k": k, "Sistema": 0.0, **v}
+        fila = {"_k": k, "Modificado": "", "Sistema": 0.0, **v}
         if _coincide(fila, filtro):
             filas.append(fila)
     return pd.DataFrame(filas, columns=COLS)
@@ -398,6 +419,14 @@ def para_pedir(filas: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(out, key=lambda f: (f["Pedir"] is None, _norm(f["Artículo"])))
 
 
+def ultimo_recuento(movs: pd.DataFrame, sector: str, lista: str) -> datetime | None:
+    """Cuándo se guardó el último recuento de esa lista en ese stock («Quirófano» / «Farmacia»)."""
+    for a in actas_anteriores(movs):  # del más nuevo al más viejo
+        if a["sector"] == sector and a["lista"] == lista:
+            return a["fecha"]
+    return None
+
+
 def actas_anteriores(movs: pd.DataFrame) -> list[dict[str, Any]]:
     """Recuentos guardados, del más nuevo al más viejo (desde el historial: los artículos que cambiaron)."""
     if movs is None or movs.empty or "tipo" not in movs.columns:
@@ -606,7 +635,7 @@ def render(st: Any, *, stock: pd.DataFrame, movs: pd.DataFrame, usuario: str,
     lista = c2.segmented_control("Lista", LISTAS, key=f"{K}_lista", default="Descartables") or "Descartables"
     sector = SECTORES[sector_txt]
     lt = fl.conciliar(stock, lotes)  # los lotes acompañan lo que se usó desde el último guardado
-    base = filas_base(stock, lt, sector, lista)
+    base = filas_base(stock, lt, sector, lista, guardados=lotes)
     if base.empty:
         st.info(f"No hay artículos activos de {lista.lower()}.")
         _anteriores(st, movs)
@@ -617,7 +646,11 @@ def render(st: Any, *, stock: pd.DataFrame, movs: pd.DataFrame, usuario: str,
     filtro = st.text_input("Buscar", key=f"{K}_buscar", placeholder="Buscar artículo o lote",
                            label_visibility="collapsed")
     firma = (sector, lista, _norm(filtro), version)
-    if st.session_state.get(f"{K}_firma") != firma or f"{K}_mostrado" not in st.session_state:
+    previo = st.session_state.get(f"{K}_mostrado")
+    claves = set(base["_k"])
+    vigente = isinstance(previo, pd.DataFrame) and all(
+        k in claves for k in previo["_k"] if isinstance(k, str) and not k.startswith("N"))
+    if st.session_state.get(f"{K}_firma") != firma or not vigente:  # renglones que ya no existen: se rearma
         st.session_state[f"{K}_ap"] = st.session_state.get(f"{K}_ap", 0) + 1
         st.session_state[f"{K}_firma"] = firma
         st.session_state[f"{K}_mostrado"] = vista(base, pend, filtro)
@@ -627,18 +660,21 @@ def render(st: Any, *, stock: pd.DataFrame, movs: pd.DataFrame, usuario: str,
     cc = st.column_config
     ed = st.data_editor(
         mostrado, key=f"{K}_ed_{apertura}", hide_index=True, use_container_width=True, num_rows="dynamic",
-        column_order=["Artículo", "Lote", "Vence", "Sistema", "Contado"], disabled=["Sistema"],
+        column_order=["Artículo", "Lote", "Vence", "Modificado", "Sistema", "Contado"], disabled=["Modificado", "Sistema"],
         height=min(42 + 35 * (len(mostrado) + 1), 620),
         column_config={"Artículo": cc.SelectboxColumn("Artículo", options=nombres, required=True),
                        "Lote": cc.TextColumn("Lote"),
                        "Vence": cc.TextColumn("Vence", help="Mes y año, por ejemplo 10/2026"),
+                       "Modificado": cc.TextColumn("Últ. modificación"),
                        "Sistema": cc.NumberColumn("Sistema", format="%g"),
                        "Contado": cc.NumberColumn("Contado", min_value=0, step=1, format="%g")})
     pend = capturar(mostrado, ed, pend, base, apertura)
     st.session_state[kp] = pend
     n_cambios = len(pend["cambios"]) + len(pend["borrados"]) + len(pend["nuevos"])
+    ult = ultimo_recuento(movs, sector_txt, lista)
     st.markdown(f"**{base['id_articulo'].nunique()} artículos · {len(base)} renglones** · "
-                + (f"{n_cambios} corregidos" if n_cambios else "sin correcciones"))
+                + (f"{n_cambios} corregidos" if n_cambios else "sin correcciones")
+                + (f" · Último recuento: **{ult:%d/%m/%Y %H:%M}**" if ult else " · Sin recuentos anteriores"))
     if n_cambios:
         filas = []
         sist = {r["_k"]: r for r in base.to_dict("records")}
