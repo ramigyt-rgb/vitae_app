@@ -63,6 +63,14 @@ def nuevo_id() -> str:
     return f"LT-{uuid.uuid4().hex[:10].upper()}"
 
 
+def id_estable(*partes: Any) -> str:
+    """Id de un lote que todavía no está guardado: siempre el mismo para los mismos datos. Si cambiara en cada
+    recarga de la pantalla, lo corregido en el Recuento quedaría atado a un renglón que ya no existe."""
+    import hashlib
+
+    return "LT-" + hashlib.sha1("|".join(_txt(p) for p in partes).encode("utf-8")).hexdigest()[:10].upper()
+
+
 def normalizar(raw: pd.DataFrame | None) -> pd.DataFrame:
     x = raw.copy() if isinstance(raw, pd.DataFrame) else pd.DataFrame()
     x = x.rename(columns={c: str(c).strip().lower() for c in x.columns})
@@ -75,7 +83,8 @@ def normalizar(raw: pd.DataFrame | None) -> pd.DataFrame:
     x = x[(x["id_articulo"] != "") & x["sector"].isin(SECTORES)].reset_index(drop=True)
     sin = x["id"] == ""
     if sin.any():
-        x.loc[sin, "id"] = [nuevo_id() for _ in range(int(sin.sum()))]
+        x.loc[sin, "id"] = [id_estable("sin-id", i, r["id_articulo"], r["sector"], r["lote"], r["vencimiento"])
+                            for i, r in x[sin].iterrows()]
     x["vencimiento"] = [vencimiento(v) or "" for v in x["vencimiento"]]
     x["lote"] = x["lote"].str.upper()
     x["cantidad"] = x["cantidad"].map(_num)
@@ -128,7 +137,8 @@ def conciliar(stock: pd.DataFrame, lotes: pd.DataFrame | None, *, usuario: str =
                         g.at[i, "actualizado_el"], g.at[i, "actualizado_por"] = sello, usuario or "automático"
                     else:
                         g = pd.concat([g, pd.DataFrame([{
-                            "id": nuevo_id(), "id_articulo": aid, "sector": sec, "lote": lote, "vencimiento": venc,
+                            "id": id_estable(aid, sec, lote, venc), "id_articulo": aid, "sector": sec, "lote": lote,
+                            "vencimiento": venc,
                             "cantidad": suma, "actualizado_por": usuario or "automático", "actualizado_el": sello}])],
                             ignore_index=True)
             salida.append(g[g["cantidad"] > 1e-9])

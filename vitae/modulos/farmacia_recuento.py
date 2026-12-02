@@ -617,7 +617,11 @@ def render(st: Any, *, stock: pd.DataFrame, movs: pd.DataFrame, usuario: str,
     filtro = st.text_input("Buscar", key=f"{K}_buscar", placeholder="Buscar artículo o lote",
                            label_visibility="collapsed")
     firma = (sector, lista, _norm(filtro), version)
-    if st.session_state.get(f"{K}_firma") != firma or f"{K}_mostrado" not in st.session_state:
+    previo = st.session_state.get(f"{K}_mostrado")
+    claves = set(base["_k"])
+    vigente = isinstance(previo, pd.DataFrame) and all(
+        k in claves for k in previo["_k"] if isinstance(k, str) and not k.startswith("N"))
+    if st.session_state.get(f"{K}_firma") != firma or not vigente:  # renglones que ya no existen: se rearma
         st.session_state[f"{K}_ap"] = st.session_state.get(f"{K}_ap", 0) + 1
         st.session_state[f"{K}_firma"] = firma
         st.session_state[f"{K}_mostrado"] = vista(base, pend, filtro)
