@@ -486,6 +486,7 @@ _TABLAS_EXTRA_MODULO = {"farmacia_movimientos": "Farmacia", "gine_vitae_formular
                         "med_catalogo": "Medicamentos Fertilidad", "med_precios_historial": "Medicamentos Fertilidad",
                         "med_sobrantes_notas": "Medicamentos Fertilidad",
                         "presupuestos_vmr_precios": "Presupuestos VMR", "presupuestos_vm_precios": "Presupuestos VM",
+                        "presupuestos_vmr_historial": "Presupuestos VMR", "presupuestos_vm_historial": "Presupuestos VM",
                         "farmacia_lotes": "Farmacia", "farmacia_pedidos": "Farmacia",
                         "farmacia_proveedores": "Farmacia", "farmacia_pedidos_datos": "Farmacia",
                         "caja_vmr_frascos": "Caja VMR",
