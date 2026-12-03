@@ -849,8 +849,8 @@ def render_farmacia_pro(
         # -------------------------------------------------
 
         reposicion = data.copy()
-        reposicion["pedido_sugerido"] = (
-            (reposicion[col_minimo] * 2) - reposicion[col_stock]
+        reposicion["pedido_sugerido"] = (  # lo que falta para llegar al mínimo (Ramiro, dic-2026)
+            reposicion[col_minimo] - reposicion[col_stock].clip(lower=0)
         ).clip(lower=0)
         reposicion = reposicion[
             (reposicion[col_minimo] > 0) & (reposicion["pedido_sugerido"] > 0)
@@ -1916,8 +1916,8 @@ def render_farmacia_pro(
                     "Sector": nombre,
                     "Stock": formato_cantidad(fila[f"stock_{sector}"]),
                     "Mínimo": formato_cantidad(fila[f"stock_minimo_{sector}"]),
-                    "Sugerido a pedir": formato_cantidad(max(0.0, numero_seguro(fila[f"stock_minimo_{sector}"]) * 2
-                                                          - numero_seguro(fila[f"stock_{sector}"]))),
+                    "Sugerido a pedir": formato_cantidad(max(0.0, numero_seguro(fila[f"stock_minimo_{sector}"])
+                                                          - max(0.0, numero_seguro(fila[f"stock_{sector}"])))),
                     "Estado": estado_stock(fila, sector),
                     "_orden": 0 if numero_seguro(fila[f"stock_{sector}"]) <= 0 else 1,
                 })
@@ -1927,7 +1927,7 @@ def render_farmacia_pro(
         else:
             reponer = pd.DataFrame(filas).sort_values(["_orden", "Artículo"]).drop(columns=["_orden"])
             st.caption(f"{len(reponer)} artículos sin stock o por debajo del mínimo. "
-                       "Sugerido a pedir: lo necesario para llegar al doble del mínimo.")
+                       "Sugerido a pedir: lo que falta para llegar al mínimo.")
             st.dataframe(reponer, use_container_width=True, hide_index=True,
                          height=min(42 + 35 * len(reponer), 420))
         from vitae.modulos import farmacia_reponer as _frp
