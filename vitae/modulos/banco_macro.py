@@ -381,11 +381,53 @@ def clave_corta(c: Any) -> str:
     return "|".join(p[:3] + p[-2:]) if len(p) >= 6 else _txt(c)
 
 
-def _nuevos(raw: pd.DataFrame | None, leido: dict[str, Any]) -> pd.DataFrame:
+def _suave(fecha: Any, causal: Any, concepto: Any, importe: Any, con_concepto: bool = True) -> str:
+    """Un movimiento sin su saldo ni su referencia: el banco reordena los del mismo día entre una bajada y otra (y
+    cambia el saldo de cada uno), así que el mismo movimiento puede venir con otro saldo."""
+    f = pd.Timestamp(fecha).strftime("%Y-%m-%d") if not pd.isna(pd.Timestamp(fecha)) else _txt(fecha)[:10]
+    return f"{f}|{_txt(causal)}|{_norm(concepto) if con_concepto else ''}|{float(importe):.2f}"
+
+
+def _emparejar(raw: pd.DataFrame | None, leido: dict[str, Any]) -> tuple[pd.DataFrame, dict[int, dict[str, Any]]]:
+    """Lo nuevo del archivo y lo que ya estaba con otro saldo u orden (índice de la fila guardada → renglón del
+    archivo). Primero la clave exacta y la corta; después fecha, código, concepto e importe; después sin concepto."""
     m = leido["movimientos"]
+    if m.empty:
+        return m.assign(_k=pd.Series(dtype=int)), {}
     ya = claves(raw)
     cortas = {clave_corta(c) for c in ya}
-    return m[~m["clave"].isin(ya) & ~m["clave"].map(clave_corta).isin(cortas)].reset_index(drop=True)
+    exactas_m, cortas_m = set(m["clave"]), set(m["clave"].map(clave_corta))
+    guardados = movimientos(raw)
+    guardados = guardados[~guardados["inicial"]] if len(guardados) else guardados
+    libres = [r for r in guardados.to_dict("records")
+              if r["clave"] not in exactas_m and clave_corta(r["clave"]) not in cortas_m]
+    pools: list[dict[str, list[int]]] = [{}, {}]
+    for r in libres:
+        for n, con in enumerate((True, False)):
+            pools[n].setdefault(_suave(r["fecha"], r["causal"], r["concepto"], r["importe"], con), []).append(int(r["_i"]))
+    usados: set[int] = set()
+    nuevos, actualizar = [], {}
+    for k, r in enumerate(m.to_dict("records")):
+        if r["clave"] in ya or clave_corta(r["clave"]) in cortas:
+            continue
+        hallado = None
+        for n, con in enumerate((True, False)):
+            for i in pools[n].get(_suave(r["fecha"], r["causal"], r["concepto"], r["importe"], con), []):
+                if i not in usados:
+                    hallado = i
+                    break
+            if hallado is not None:
+                break
+        if hallado is None:
+            nuevos.append(k)
+        else:
+            usados.add(hallado)
+            actualizar[hallado] = {**r, "_k": k}
+    return m.iloc[nuevos].assign(_k=nuevos).reset_index(drop=True), actualizar
+
+
+def _nuevos(raw: pd.DataFrame | None, leido: dict[str, Any]) -> pd.DataFrame:
+    return _emparejar(raw, leido)[0]
 
 
 def plan_importacion(raw: pd.DataFrame | None, leido: dict[str, Any]) -> dict[str, Any]:
@@ -430,10 +472,18 @@ def importar(raw: pd.DataFrame | None, leido: dict[str, Any], *, usuario: str, a
     saldo inicial y los huecos entre extractos."""
     from vitae.modulos import caja as cj
 
-    nuevos_m = _nuevos(raw, leido)
+    nuevos_m, actualizar = _emparejar(raw, leido)
     out = raw.copy() if isinstance(raw, pd.DataFrame) else pd.DataFrame()
-    if nuevos_m.empty:
+    if nuevos_m.empty and not actualizar:
         return out, 0
+    # lo que ya estaba con otro saldo u orden: manda el archivo nuevo (sin duplicar)
+    rehechas: dict[str, int] = {}
+    for i, r in actualizar.items():
+        out.at[i, COL_CLAVE] = r["clave"]
+        out.at[i, "saldo_banco"] = f"{float(r['saldo']):.2f}"
+        if "banco_ref" in out.columns:
+            out.at[i, "banco_ref"] = r["referencia"]
+        rehechas[r["clave"]] = int(r["_k"])
     sello = ahora or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     anterior = bool(es_extracto(out).any()) and nuevos_m["fecha"].min() < _primera_fecha(out) if len(out) else False
     # Orden de lo que ya estaba
@@ -449,8 +499,9 @@ def importar(raw: pd.DataFrame | None, leido: dict[str, Any], *, usuario: str, a
         x = out[es_extracto(out)]
         d = cj.preparar(x)
         for i, c, f in zip(x.index, x[COL_CLAVE].map(_txt), d["_fecha"]):
-            clave_orden[int(i)] = (f, 1 if anterior else 0, por_clave.get(c, 0))
-    for k, r in enumerate(nuevos_m.to_dict("records")):
+            clave_orden[int(i)] = ((f, 0 if anterior else 1, rehechas[c]) if c in rehechas
+                                   else (f, 1 if anterior else 0, por_clave.get(c, 0)))
+    for r in nuevos_m.to_dict("records"):
         imp = float(r["importe"])
         out = cj.fila_nueva(out, fecha=r["fecha"], concepto=r["concepto"], entrada=max(imp, 0.0),
                             salida=max(-imp, 0.0), medio="Banco", observaciones="", inicial=False)
@@ -458,9 +509,74 @@ def importar(raw: pd.DataFrame | None, leido: dict[str, Any], *, usuario: str, a
                        {"banco_clave": r["clave"], "banco_ref": r["referencia"], "causal": r["causal"],
                         "saldo_banco": f"{float(r['saldo']):.2f}", "rubro_banco": r["rubro"], "cuit": r["cuit"]},
                        credito=imp > 0)
-        clave_orden[i] = (pd.Timestamp(r["fecha"]), 0 if anterior else 1, k)
-    # Orden global
+        clave_orden[i] = (pd.Timestamp(r["fecha"]), 0 if anterior else 1, int(r["_k"]))
+    # Orden global, saldo inicial y huecos sobre la cadena completa
     orden = sorted(clave_orden, key=lambda i: clave_orden[i])
+    out = _cadena(out, orden, {i: v[0] for i, v in clave_orden.items()}, leido, sello, usuario)
+    return out, len(nuevos_m) + (1 if (anterior or not len(previos)) else 0)
+
+
+_ANOTACIONES = ("observaciones", "responsable", "conciliado_con")
+
+
+def sin_repetidos(raw: pd.DataFrame | None) -> tuple[pd.DataFrame | None, int]:
+    """Saca los movimientos del extracto que quedaron dos veces (Ramiro, 3/12/2026: al importar un extracto con días
+    que ya estaban, el banco los traía en otro orden y con otro saldo, y entraban de nuevo). El mismo movimiento
+    (fecha, código, concepto e importe) puede repetirse de verdad dentro de un mismo extracto: se deja la cantidad que
+    trae la importación que más tiene y, de las repetidas, la importación más nueva. Lo anotado a mano (quién,
+    observación, conciliación) pasa a la que queda. Después se rearman el orden, el saldo inicial y los huecos."""
+    if not isinstance(raw, pd.DataFrame) or raw.empty or COL_CLAVE not in raw.columns:
+        return raw, 0
+    mv = movimientos(raw)
+    mv = mv[~mv["inicial"]] if len(mv) else mv
+    if mv.empty:
+        return raw, 0
+    imp_el = raw.get("importado_el", pd.Series("", index=raw.index)).map(_txt)
+    grupos: dict[str, list[int]] = {}
+    for r in mv.to_dict("records"):
+        grupos.setdefault(_suave(r["fecha"], r["causal"], r["concepto"], r["importe"]), []).append(int(r["_i"]))
+    sacar: list[int] = []
+    out = raw.copy()
+    for filas in grupos.values():
+        if len(filas) < 2:
+            continue
+        por_vez: dict[str, int] = {}
+        for i in filas:
+            por_vez[imp_el[i]] = por_vez.get(imp_el[i], 0) + 1
+        quedan_n = max(por_vez.values())
+        if len(filas) <= quedan_n:
+            continue
+        orden = sorted(filas, key=lambda i: (imp_el[i], i), reverse=True)  # la importación más nueva primero
+        quedan, van = orden[:quedan_n], orden[quedan_n:]
+        for c in _ANOTACIONES:
+            if c not in out.columns:
+                continue
+            for j in van:
+                v = _txt(out.at[j, c])
+                if not v:
+                    continue
+                destino = next((q for q in quedan if not _txt(out.at[q, c])), None)
+                if destino is not None:
+                    out.at[destino, c] = v
+        sacar.extend(van)
+    if not sacar:
+        return raw, 0
+    out = out.drop(index=sacar)
+    out = out[~es_armada(out)].reset_index(drop=True)
+    m2 = movimientos(out)
+    m2 = m2[~m2["inicial"]]
+    orden = [int(i) for i in m2["_i"]]
+    fechas = dict(zip(orden, m2["fecha"]))
+    cuenta = next((c for c in out.get("cuenta_banco", pd.Series(dtype=str)).map(_txt) if c), "")
+    sello = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return _cadena(out, orden, fechas, {"cuenta": cuenta}, sello, "app"), len(sacar)
+
+
+def _cadena(out: pd.DataFrame, orden: list[int], fechas: dict[int, Any], leido: dict[str, Any], sello: str,
+            usuario: str) -> pd.DataFrame:
+    """Numera el orden y arma el SALDO INICIAL y los «movimientos sin importar» con los saldos del banco."""
+    from vitae.modulos import caja as cj
+
     for pos, i in enumerate(orden, start=1):
         out.at[i, "banco_orden"] = str(pos)
     # Saldo inicial y huecos sobre la cadena completa
@@ -470,7 +586,7 @@ def importar(raw: pd.DataFrame | None, leido: dict[str, Any], *, usuario: str, a
     for pos, i in enumerate(orden, start=1):
         imp = numero(out.at[i, col["ingreso"]]) - numero(out.at[i, col["egreso"]])
         saldo = numero(out.at[i, "saldo_banco"])
-        f = clave_orden[i][0]
+        f = fechas[i]
         antes = round(saldo - imp, 2)
         if prev is None:
             armadas.append(({"fecha": f, "concepto": "SALDO INICIAL", "entrada": max(antes, 0.0),
@@ -491,7 +607,7 @@ def importar(raw: pd.DataFrame | None, leido: dict[str, Any], *, usuario: str, a
                             salida=base["salida"], medio="Banco", observaciones=base["observaciones"],
                             inicial=base["inicial"])
         _completar(out, leido, sello, usuario, extra, credito=base["entrada"] > 0)
-    return out, len(nuevos_m) + (1 if (anterior or not len(previos)) else 0)
+    return out
 
 
 def _completar(out: pd.DataFrame, leido: dict[str, Any], sello: str, usuario: str, extra: dict[str, str], *,
