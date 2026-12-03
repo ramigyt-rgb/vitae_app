@@ -145,6 +145,11 @@ def imagen(items: pd.DataFrame, sector: str, *, hoy: date | None = None, logo: A
 def boton(st: Any, stock: pd.DataFrame | None, sector: str, *, logo: Any = None, key: str = "") -> None:
     """Botón para bajar la imagen de lo que hay que reponer del sector."""
     items = a_reponer(stock, sector)
-    st.download_button(f"Imagen: a reponer · {SECTORES[sector].replace('Stock ', '')}",
-                       data=imagen(items, sector, logo=logo), file_name=nombre_archivo(sector), mime="image/png",
-                       icon=":material/image:", key=key or f"farm_reponer_png_{sector}", use_container_width=True)
+    png = imagen(items, sector, logo=logo)
+    nombre = SECTORES[sector].replace("Stock ", "")
+    # on_click="ignore": sin volver a correr la página al tocar, el archivo sigue ahí cuando el navegador lo baja
+    st.download_button(f"Descargar imagen: a reponer · {nombre}", data=png, file_name=nombre_archivo(sector),
+                       mime="image/png", icon=":material/download:", key=key or f"farm_reponer_png_{sector}",
+                       use_container_width=True, on_click="ignore")
+    with st.expander(f"Ver imagen: a reponer · {nombre}"):
+        st.image(png, use_container_width=True)

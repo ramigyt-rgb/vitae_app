@@ -841,8 +841,7 @@ def render_farmacia_pro(
             file_name=f"stock_{sector}_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
             mime="text/csv",
             key=f"farmacia_descargar_{sector}",
-            use_container_width=True,
-        )
+            use_container_width=True, on_click="ignore")
 
         # -------------------------------------------------
         # REPOSICIÓN SUGERIDA
@@ -877,8 +876,7 @@ def render_farmacia_pro(
                     data=pedido.to_csv(index=False, encoding="utf-8-sig"),
                     file_name=f"pedido_sugerido_{sector}_{date.today().strftime('%Y%m%d')}.csv",
                     mime="text/csv",
-                    key=f"pedido_sugerido_descarga_{sector}",
-                )
+                    key=f"pedido_sugerido_descarga_{sector}", on_click="ignore")
 
         from vitae.modulos import farmacia_reponer as _frp  # lo que falta para el mínimo, como imagen
 
@@ -1691,8 +1689,7 @@ def render_farmacia_pro(
             ),
             mime="text/csv",
             use_container_width=True,
-            key="provision_descargar_historial",
-        )
+            key="provision_descargar_historial", on_click="ignore")
 
         provisiones_anulables = provisiones[
             ~provisiones["id_provision"].isin(ids_anulados)
@@ -2380,7 +2377,6 @@ def render_farmacia_pro(
                 file_name=f"movimientos_farmacia_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
                 mime="text/csv",
                 key="farmacia_descargar_historial",
-                use_container_width=True,
-            )
+                use_container_width=True, on_click="ignore")
 
     return preparar_stock(stock), preparar_movimientos(movimientos)
