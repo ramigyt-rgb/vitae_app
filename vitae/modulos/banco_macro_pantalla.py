@@ -159,16 +159,21 @@ def _planilla(st: Any, ctx: dict[str, Any], raw: pd.DataFrame | None) -> None:
            ("Salidas", bm.pesos(r["salidas"]), f"{r['movimientos']} movimientos", "#A33B4C"),
            ("Saldo", bm.pesos(r["saldo"]), "", "#8C2853")])
 
-    def anotar(fila: Any, texto: str, quien: str | None = None) -> None:
+    con_rubro = len(cj.rubros_de(cu.tabla)) > 1  # Galicia VM: General / Alquileres / Caja gastos comunes, como Caja VM
+
+    def anotar(fila: Any, texto: str, quien: str | None = None, rubro: str | None = None) -> None:
         try:
-            nuevo = cj.poner_observacion(raw, fila, texto, quien)
+            nuevo = cj.poner_observacion(raw, fila, texto, quien, rubro)
         except ValueError as exc:
             st.error(str(exc))
             return
         _guardar(st, ctx, [(cu.tabla, nuevo)], "Guardado.")
 
     cj.mostrar_planilla(d, mes, "ARS", tabla=cu.tabla, k=f"{K}_", clave="pl", buscar=buscar,
-                        titulo=f"{cu.banco} · pesos", col_quien="Quién", anotar=anotar, con_quien=True)
+                        titulo=f"{cu.banco} · pesos", col_quien="Quién", anotar=anotar, con_quien=True,
+                        con_rubro=con_rubro)
+    if con_rubro:
+        st.markdown(cj.rubros_html(d, mes), unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------------------

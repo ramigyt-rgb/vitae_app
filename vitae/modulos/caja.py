@@ -175,9 +175,10 @@ def observacion_visible(valor: Any) -> str:
     return re.sub(r"\s{2,}", " ", _MARCA.sub(" ", _texto(valor))).strip(" ·-")
 
 
-def poner_observacion(raw: pd.DataFrame, fila: Any, texto: str, quien: str | None = None) -> pd.DataFrame:
-    """Cambia la observación de un movimiento conservando las marcas internas (y, si viene, «Quién»).
-    → la pestaña completa."""
+def poner_observacion(raw: pd.DataFrame, fila: Any, texto: str, quien: str | None = None,
+                      rubro: str | None = None) -> pd.DataFrame:
+    """Cambia la observación de un movimiento conservando las marcas internas (y, si vienen, «Quién» y el rubro:
+    General / Alquileres / Caja gastos comunes, que pinta el renglón). → la pestaña completa."""
     if raw is None or fila not in raw.index:
         raise ValueError("No se encontró el movimiento.")
     out, cols = asegurar_columnas(raw, ("observaciones",))
@@ -187,6 +188,10 @@ def poner_observacion(raw: pd.DataFrame, fila: Any, texto: str, quien: str | Non
     out.at[fila, c] = f"{marcas} {limpio}".strip()
     if quien is not None:
         out.at[fila, cols["quien"]] = re.sub(r"\s+", " ", str(quien)).strip().upper()
+    if rubro is not None:
+        if rubro not in RUBROS:
+            raise ValueError("Rubro desconocido.")
+        out.at[fila, cols["rubro"]] = rubro
     return out
 
 
@@ -1410,7 +1415,7 @@ def _dialogo_recibo(d: pd.DataFrame, fila: Any, tabla: str, k: str) -> None:
 
 
 def _dialogo_observacion(d: pd.DataFrame, fila: Any, k: str, anotar: Callable[..., Any],
-                         con_quien: bool = False) -> None:
+                         con_quien: bool = False, con_rubro: bool = False) -> None:
     """Escribir o cambiar la observación de un movimiento (en los bancos, también «Quién»)."""
     if fila not in d.index:
         return
@@ -1422,10 +1427,16 @@ def _dialogo_observacion(d: pd.DataFrame, fila: Any, k: str, anotar: Callable[..
         importe = dinero(r["_entrada"] or r["_salida"], r["_moneda"])
         st.markdown(f"**{html.escape(str(r['_concepto'] or '(sin descripción)'))}** · {fecha} · "
                     f"{'+' if r['_entrada'] else '−'}{importe}" + (f" · {html.escape(str(r['_quien']))}" if r["_quien"] else ""))
+        rubro = None
+        if con_rubro:
+            actual = r["_rubro"] if r["_rubro"] in RUBROS else GENERAL
+            rubro = st.segmented_control("Rubro", RUBROS, default=actual, key=f"{kk}rubro") or actual
         quien = st.text_input("Quién", value=str(r["_quien"] or ""), key=f"{kk}quien") if con_quien else None
         texto = st.text_area("Observación", value=observacion_visible(r["_obs"]), key=f"{kk}txt", height=110)
         if st.button("Guardar", type="primary", icon=":material/save:", key=f"{kk}ok", use_container_width=True):
-            if con_quien:
+            if con_rubro:
+                anotar(fila, texto, quien, rubro)
+            elif con_quien:
                 anotar(fila, texto, quien)
             else:
                 anotar(fila, texto)
@@ -1434,7 +1445,8 @@ def _dialogo_observacion(d: pd.DataFrame, fila: Any, k: str, anotar: Callable[..
 
 
 def mostrar_planilla(d: pd.DataFrame, mes: str, moneda: str = "ARS", *, tabla: str, k: str, clave: str,
-                     anotar: Callable[..., Any] | None = None, con_quien: bool = False, **opciones: Any) -> None:
+                     anotar: Callable[..., Any] | None = None, con_quien: bool = False, con_rubro: bool = False,
+                     **opciones: Any) -> None:
     """La planilla del mes; en las cajas, cada entrada lleva un botón para sacar el recibo de pago en PDF. En las
     cajas con observación (``TABLAS_CON_OBSERVACION``) va la columna Observación y, con ``anotar`` (sólo
     administradores), un botón por movimiento para escribirla."""
@@ -1474,7 +1486,7 @@ def mostrar_planilla(d: pd.DataFrame, mes: str, moneda: str = "ARS", *, tabla: s
     if abrir is not None:
         _dialogo_recibo(d, abrir, tabla, k)
     if anotar_fila is not None:
-        _dialogo_observacion(d, anotar_fila, k, anotar, con_quien=con_quien)
+        _dialogo_observacion(d, anotar_fila, k, anotar, con_quien=con_quien, con_rubro=con_rubro)
 
 
 def _editar_frascos_fondo(d: pd.DataFrame, metas: pd.DataFrame | None, tabla: str, k: str, version: int,
