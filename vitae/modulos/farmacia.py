@@ -871,12 +871,14 @@ def render_farmacia_pro(
                     }
                 )
                 st.dataframe(pedido, use_container_width=True, hide_index=True)
-                st.download_button(
-                    "Descargar pedido sugerido",
-                    data=pedido.to_csv(index=False, encoding="utf-8-sig"),
-                    file_name=f"pedido_sugerido_{sector}_{date.today().strftime('%Y%m%d')}.csv",
-                    mime="text/csv",
-                    key=f"pedido_sugerido_descarga_{sector}", on_click="ignore")
+                import streamlit.components.v1 as _components_ps
+
+                from vitae.core.descarga import html_botones as _html_botones
+
+                _components_ps.html(_html_botones(  # dentro de la página: la descarga de Streamlit no llegaba
+                    pedido.to_csv(index=False).encode("utf-8-sig"),
+                    f"pedido_sugerido_{sector}_{date.today().strftime('%Y%m%d')}.csv",
+                    "Descargar pedido sugerido", mime="text/csv", titulo="Pedido sugerido"), height=64)
 
         from vitae.modulos import farmacia_reponer as _frp  # lo que falta para el mínimo, como imagen
 
