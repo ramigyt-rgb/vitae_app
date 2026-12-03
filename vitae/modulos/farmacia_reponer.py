@@ -143,13 +143,21 @@ def imagen(items: pd.DataFrame, sector: str, *, hoy: date | None = None, logo: A
 
 
 def boton(st: Any, stock: pd.DataFrame | None, sector: str, *, logo: Any = None, key: str = "") -> None:
-    """Botón para bajar la imagen de lo que hay que reponer del sector."""
+    """Descargar / compartir y ver la imagen de lo que hay que reponer del sector, con la imagen dentro de la página
+    (la descarga de Streamlit en Farmacia no llegaba: «el sitio no se encontraba disponible»), como el Parte
+    quirúrgico y la Foja."""
+    import base64
+
+    import streamlit.components.v1 as components
+
+    from vitae.core.descarga import html_botones
+
     items = a_reponer(stock, sector)
     png = imagen(items, sector, logo=logo)
     nombre = SECTORES[sector].replace("Stock ", "")
-    # on_click="ignore": sin volver a correr la página al tocar, el archivo sigue ahí cuando el navegador lo baja
-    st.download_button(f"Descargar imagen: a reponer · {nombre}", data=png, file_name=nombre_archivo(sector),
-                       mime="image/png", icon=":material/download:", key=key or f"farm_reponer_png_{sector}",
-                       use_container_width=True, on_click="ignore")
-    with st.expander(f"Ver imagen: a reponer · {nombre}"):
-        st.image(png, use_container_width=True)
+    components.html(html_botones(png, nombre_archivo(sector), f"Imagen: a reponer · {nombre}", mime="image/png",
+                                 titulo=f"A reponer · {SECTORES[sector]}"), height=64)
+    with st.expander(f"Ver imagen: a reponer · {nombre}", icon=":material/image:"):
+        st.markdown(f'<img src="data:image/png;base64,{base64.b64encode(png).decode()}" '
+                    f'style="width:100%;max-width:900px;border-radius:10px;border:1px solid #E8E1E4">',
+                    unsafe_allow_html=True)
