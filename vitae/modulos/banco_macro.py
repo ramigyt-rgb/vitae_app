@@ -572,11 +572,69 @@ def sin_repetidos(raw: pd.DataFrame | None) -> tuple[pd.DataFrame | None, int]:
     return _cadena(out, orden, fechas, {"cuenta": cuenta}, sello, "app"), len(sacar)
 
 
+def _encadenar(out: pd.DataFrame, orden: list[int], fechas: dict[int, Any]) -> list[int]:
+    """Dentro de cada día, el orden que encadena los saldos del banco (saldo anterior + importe = saldo). Entre
+    extractos bajados en distinto momento el banco ordena distinto los movimientos del mismo día; sin esto aparecían
+    «movimientos sin importar» que no existen (Ramiro, 3/12/2026). Lo que no encadena queda en el orden que traía."""
+    from vitae.modulos import caja as cj
+
+    if not orden:
+        return orden
+    col = cj.columnas(out)
+
+    def datos(i: int) -> tuple[float, float]:
+        imp = numero(out.at[i, col["ingreso"]]) - numero(out.at[i, col["egreso"]])
+        return round(imp, 2), round(numero(out.at[i, "saldo_banco"]), 2)
+
+    dias: dict[Any, list[int]] = {}
+    for i in orden:
+        dias.setdefault(pd.Timestamp(fechas[i]).normalize(), []).append(i)
+    res: list[int] = []
+    prev: float | None = None
+    for dia in sorted(dias):
+        quedan = list(dias[dia])
+        while quedan:
+            elegido = None
+            if prev is not None:
+                elegido = next((i for i in quedan if abs(datos(i)[1] - datos(i)[0] - prev) < 0.01), None)
+            if elegido is None:  # inicio de la cadena del día: el que no sigue a ningún otro de los que quedan
+                saldos = [datos(j)[1] for j in quedan]
+                elegido = next((i for i in quedan
+                                if not any(abs(datos(i)[1] - datos(i)[0] - s_) < 0.01 for s_ in saldos)), quedan[0])
+            res.append(elegido)
+            quedan.remove(elegido)
+            prev = datos(elegido)[1]
+    return res
+
+
+def rearmar(raw: pd.DataFrame | None) -> tuple[pd.DataFrame | None, bool]:
+    """Vuelve a armar el orden, el saldo inicial y los huecos de un extracto ya importado. Devuelve si cambió algo
+    (los «movimientos sin importar» o el orden)."""
+    if not isinstance(raw, pd.DataFrame) or raw.empty or COL_CLAVE not in raw.columns or not es_extracto(raw).any():
+        return raw, False
+    antes = movimientos(raw)
+    out = raw[~es_armada(raw)].reset_index(drop=True)
+    m2 = movimientos(out)
+    m2 = m2[~m2["inicial"]]
+    if m2.empty:
+        return raw, False
+    orden = [int(i) for i in m2["_i"]]
+    cuenta = next((c for c in out.get("cuenta_banco", pd.Series(dtype=str)).map(_txt) if c), "")
+    sello = next((c for c in raw.loc[es_armada(raw), "importado_el"].map(_txt) if c), "") \
+        if "importado_el" in raw.columns else ""
+    nuevo = _cadena(out, orden, dict(zip(orden, m2["fecha"])), {"cuenta": cuenta},
+                    sello or datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "app")
+    despues = movimientos(nuevo)
+    firma = lambda m: [(c, round(float(i), 2)) for c, i in zip(m["clave"], m["importe"])]  # noqa: E731
+    return nuevo, firma(antes) != firma(despues)
+
+
 def _cadena(out: pd.DataFrame, orden: list[int], fechas: dict[int, Any], leido: dict[str, Any], sello: str,
             usuario: str) -> pd.DataFrame:
     """Numera el orden y arma el SALDO INICIAL y los «movimientos sin importar» con los saldos del banco."""
     from vitae.modulos import caja as cj
 
+    orden = _encadenar(out, orden, fechas)
     for pos, i in enumerate(orden, start=1):
         out.at[i, "banco_orden"] = str(pos)
     # Saldo inicial y huecos sobre la cadena completa

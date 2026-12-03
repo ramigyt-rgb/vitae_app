@@ -309,6 +309,10 @@ def preparar(raw: pd.DataFrame | None, *, dolar_por_texto: bool = False) -> pd.D
     d["_cuenta"] = serie("cuenta").map(normalizar_cuenta)
     d["_frasco"] = serie("frasco").map(normalizar_frasco)
     d["_orden"] = range(len(d))
+    if "banco_orden" in raw.columns:  # extracto del banco: el orden del banco, no el de la pestaña
+        bo = pd.to_numeric(raw["banco_orden"].map(lambda v: _texto(v).strip().replace(",", ".")), errors="coerce")
+        if bo.notna().any():
+            d["_orden"] = [float(b) if pd.notna(b) else 1e9 + k for k, b in enumerate(bo.values)]
     return d
 
 
