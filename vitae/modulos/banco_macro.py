@@ -529,7 +529,7 @@ def importar(raw: pd.DataFrame | None, leido: dict[str, Any], *, usuario: str, a
     return out, len(nuevos_m) + (1 if (anterior or not len(previos)) else 0)
 
 
-_ANOTACIONES = ("observaciones", "responsable", "conciliado_con")
+_ANOTACIONES = ("observaciones", "responsable", "conciliado_con", "rubro")
 
 
 def sin_repetidos(raw: pd.DataFrame | None) -> tuple[pd.DataFrame | None, int]:
@@ -552,10 +552,11 @@ def sin_repetidos(raw: pd.DataFrame | None) -> tuple[pd.DataFrame | None, int]:
         for c in _ANOTACIONES:
             if c not in out.columns:
                 continue
+            vacio = {"", "general"} if c == "rubro" else {""}  # el rubro «General» es el de siempre
             for j in van:
                 v = _txt(out.at[j, c])
-                destino = next((q for q in quedan if not _txt(out.at[q, c])), None)
-                if v and destino is not None:
+                destino = next((q for q in quedan if _txt(out.at[q, c]).lower() in vacio), None)
+                if v.lower() not in vacio and destino is not None:
                     out.at[destino, c] = v
 
     # 1) idénticos: mismo día, importe y saldo del banco (el saldo corrido no se repite en dos movimientos)
