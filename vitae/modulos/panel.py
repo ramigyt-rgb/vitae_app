@@ -135,6 +135,10 @@ def disponible(dfs: dict[str, pd.DataFrame], mes: str, hoy: pd.Timestamp) -> dic
         dolar_txt = tabla == "caja_vmr"
         fila = {"tabla": tabla, "nombre": TABLAS[tabla], "ars": 0.0, "usd": 0.0, "hay": not _vacio(df), "sin_fecha": 0}
         if not _vacio(df):
+            if tabla.startswith("banco_"):  # sin lo que entró dos veces del extracto (igual que el módulo)
+                from vitae.modulos import banco_macro as _bm
+
+                df = _bm.sin_repetidos(df)[0]
             d = cj.preparar(df, dolar_por_texto=dolar_txt)
             internas = cj.cajas_internas(tabla) if tabla.startswith("caja_") else []
             fila["ars"] = cj.saldo_planilla(d, mes_calc, "ARS")

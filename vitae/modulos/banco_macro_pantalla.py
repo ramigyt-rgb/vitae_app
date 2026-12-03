@@ -39,6 +39,16 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
     if aviso:
         st.success(aviso)
     raw = _leer(leer, cu.tabla)
+    limpio, repetidos = bm.sin_repetidos(raw)
+    if repetidos:  # movimientos del extracto que entraron dos veces: se sacan y se guarda
+        try:
+            guardar(cu.tabla, limpio)
+            raw = limpio
+            st.success(f"Saqué {repetidos} movimientos del extracto que estaban repetidos.")
+        except Exception as exc:
+            if type(exc).__name__ in {"RerunException", "StopException"}:
+                raise
+            st.error(f"Hay {repetidos} movimientos repetidos y no se pudieron sacar ({type(exc).__name__}): {exc}")
     m = bm.movimientos(raw)
     p = bm.previstos(raw)
     enlaces = bm.conciliar(m, p)
