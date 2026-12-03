@@ -76,9 +76,9 @@ def _documento(st: Any, raw: pd.DataFrame, numero: str, *, contactos: pd.DataFra
         c1, c2, c3, c4 = st.columns(4)
         c1.download_button("PDF", data=fp.pdf(cab, items, **kw), file_name=fp.nombre_archivo(cab, "pdf"),
                            mime="application/pdf", icon=":material/picture_as_pdf:", key=f"{k}pdf_{numero}",
-                           use_container_width=True)
+                           use_container_width=True, on_click="ignore")
         c2.download_button("Imagen", data=png, file_name=fp.nombre_archivo(cab, "png"), mime="image/png",
-                           icon=":material/image:", key=f"{k}png_{numero}", use_container_width=True)
+                           icon=":material/image:", key=f"{k}png_{numero}", use_container_width=True, on_click="ignore")
         wa = fp.link_whatsapp(cto.get("telefono"), fp.mensaje(cab))
         ml = fp.link_mail(cto.get("mail"), cab)
         if wa:
