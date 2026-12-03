@@ -61,7 +61,8 @@ COLUMNAS = ["id", "tipo", "fecha_crio", "paciente", "pareja", "dni", "medico", "
             "tanque", "canister", "goblet", "pajuelas", "dia", "calidad", "pgt_resultado", "ref"]
 COL_MOV = ["id", "registro_id", "fecha", "tipo", "forma", "meses", "importe", "moneda", "cotizacion", "desde", "hasta",
            "cantidad", "medio", "detalle", "caja_id", "numero_recibo", "estado", "usuario", "creado_el",
-           "anulado_por", "anulado_el", "motivo_anulacion", "resultado", "proximo", "ref", "caja_destino"]
+           "anulado_por", "anulado_el", "motivo_anulacion", "resultado", "proximo", "ref", "caja_destino",
+           "anterior"]  # anterior = «Sí»: pago ya cobrado antes, se carga sólo para dejar la crio al día
 COL_TARIFAS = ["desde", "valor_anual", "usuario", "creado_el"]
 COL_MENSAJES = ["etapa", "texto", "usuario", "creado_el"]
 COL_PROTOCOLO = ["orden", "paso", "dias", "detalle", "usuario", "creado_el"]
@@ -901,10 +902,12 @@ def meses_por_importe(importe_ars: float, tarifa: float) -> float:
 def registrar_pago(raw: pd.DataFrame | None, mov: pd.DataFrame | None, caja: pd.DataFrame | None,
                    caja_hist: pd.DataFrame | None, id_: str, *, usuario: str, fecha_: Any, forma: str, meses: float,
                    importe: Any = 0, moneda: str = "ARS", cotizacion: Any = 0, detalle: str = "",
-                   hoy: date | None = None) -> dict[str, Any]:
+                   hoy: date | None = None, anterior: bool = False) -> dict[str, Any]:
     """Pago o cobertura de obra social del mantenimiento. Cubre ``meses`` desde donde estaba cubierta (si estaba
     vencida, desde el vencimiento: primero se cubre lo que se debe). En efectivo, además, entra en Caja
-    Administración con su recibo. Devuelve {mov, caja, caja_hist, id, recibo, error}."""
+    Administración con su recibo. ``anterior`` (Ramiro, dic-2026): un pago que ya se cobró antes y no se había
+    cargado: sólo deja la crio al día, sin recibo en Caja Administración ni solicitud en Caja VMR, y el importe es
+    opcional. Devuelve {mov, caja, caja_hist, id, recibo, error}."""
     from vitae.modulos import caja_administracion as ca
 
     out: dict[str, Any] = {"mov": None, "caja": None, "caja_hist": None, "id": "", "recibo": "", "error": ""}
@@ -921,7 +924,7 @@ def registrar_pago(raw: pd.DataFrame | None, mov: pd.DataFrame | None, caja: pd.
         out["error"] = "Poné cuántos meses cubre."
         return out
     imp = abs(numero(importe))
-    if forma in ("Efectivo", "Mercado Pago", "Transferencia") and imp <= 0:
+    if forma in ("Efectivo", "Mercado Pago", "Transferencia") and imp <= 0 and not anterior:
         out["error"] = "Poné el importe."
         return out
     if moneda == "USD" and imp > 0 and numero(cotizacion) <= 0:
@@ -938,10 +941,15 @@ def registrar_pago(raw: pd.DataFrame | None, mov: pd.DataFrame | None, caja: pd.
     fila_mov = _mov(id_, tipo, usuario, fecha=fecha_, forma=forma, meses=f"{numero(meses):g}",
                     importe=f"{imp:.2f}" if imp else "", moneda=moneda,
                     cotizacion=f"{numero(cotizacion):.2f}" if moneda == "USD" and numero(cotizacion) > 0 else "",
-                    desde=desde.strftime("%Y-%m-%d"), hasta=hasta.strftime("%Y-%m-%d"), detalle=detalle)
+                    desde=desde.strftime("%Y-%m-%d"), hasta=hasta.strftime("%Y-%m-%d"), detalle=detalle,
+                    anterior="Sí" if anterior else "")
     repetido = pago_repetido(mov, caja, id_, fecha_=fecha_, forma=forma, importe=imp, moneda=moneda)
     if repetido:
         out["error"] = repetido
+        return out
+    if anterior:  # ya cobrado: no pasa por ninguna caja
+        out["mov"] = _con(mov, [fila_mov])
+        out["id"] = fila_mov["id"]
         return out
     existente = ingreso_sin_vincular(caja, mov, f["paciente"], fecha_=fecha_, importe=imp, moneda=moneda) \
         if forma == "Efectivo" else ""
@@ -1127,6 +1135,17 @@ def protocolo_pendiente(d: pd.DataFrame, mov: pd.DataFrame | None, pasos: pd.Dat
 def registrar_protocolo(mov: pd.DataFrame | None, id_: str, paso: str, *, usuario: str, detalle: str = "",
                        fecha_: Any = None) -> pd.DataFrame:
     return _con(mov, [_mov(id_, PROTOCOLO, usuario, fecha=fecha_ or _hoy(), resultado=paso, detalle=detalle)])
+
+
+def proximo_vencimiento(fecha_crio: Any, hoy: date | None = None) -> pd.Timestamp:
+    """El primer aniversario de la crio después de hoy (cómo queda una crio «al día»)."""
+    fc, h = fecha(fecha_crio), pd.Timestamp(hoy or _hoy()).normalize()
+    if pd.isna(fc):
+        return _mas_meses(h, 12)
+    v = fc
+    while v <= h:
+        v = _mas_meses(v, 12)
+    return v
 
 
 def ajustar_vencimiento(mov: pd.DataFrame | None, id_: str, *, usuario: str, hasta: Any, motivo: str
@@ -2348,7 +2367,7 @@ def _ficha(st: Any, d: pd.DataFrame, f: pd.Series, ctx: dict[str, Any]) -> None:
     if len(otras) and not ctx.get("dialogo_id"):
         st.info("Tiene otra(s) crio(s): " + " · ".join(
             f"{t} {fc:%d/%m/%Y}" if pd.notna(fc) else t for t, fc in zip(otras["tipo"], otras["_fecha_crio"])))
-    tabs = st.tabs(["Historia", "Avisar", "Cobrar", "Usos y estado", "Documentos", "Datos"])
+    tabs = st.tabs(["Historia", "Avisar", "Pagos", "Usos y estado", "Documentos", "Datos"])
     with tabs[0]:
         _historia(st, f, mv, ctx)
     with tabs[1]:
@@ -2588,9 +2607,23 @@ def _seleccion(ev: Any) -> list[int]:
             return []
 
 
+PAGO_HOY, PAGO_ANTERIOR, AL_DIA_YA = "Cobrar un pago", "Cargar un pago anterior", "Poner al día"
+
+
 def _cobrar(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
+    """Pagos de la ficha (Ramiro, dic-2026: la planilla quedó desactualizada y hay pagos que no están):
+    cobrar un pago de hoy, cargar uno que ya se cobró antes (no pasa por ninguna caja) o poner la crio al día
+    directamente (fija hasta cuándo está cubierta, con el motivo). Todo queda en la Historia."""
     tarifa, hoy = ctx["tarifa"], ctx["hoy"]
     k = f"cr_co_{f['id']}"
+    que = st.segmented_control("Qué hacer", [PAGO_HOY, PAGO_ANTERIOR, AL_DIA_YA], default=PAGO_HOY, key=f"{k}_que",
+                               label_visibility="collapsed") or PAGO_HOY
+    if que == AL_DIA_YA:
+        _poner_al_dia(st, f, ctx)
+        return
+    anterior = que == PAGO_ANTERIOR
+    if anterior:
+        k = f"{k}_ant"
     c1, c2, c3 = st.columns(3)
     forma = c1.selectbox("Cómo se pagó", FORMAS, key=f"{k}_forma")
     periodo = c2.selectbox("Qué cubre", ["1 año", "6 meses", "Otros meses", "A cuenta (según el importe)"],
@@ -2606,7 +2639,8 @@ def _cobrar(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
     sug = sugerencia_pago(tarifa, meses) if meses else 0.0
     if moneda == "USD" and cot > 0:
         sug = round(sug / cot, 2)
-    importe = st.number_input("Importe", min_value=0.0, value=float(sug), step=1000.0 if moneda == "ARS" else 10.0,
+    importe = st.number_input("Importe" + (" (opcional)" if anterior else ""), min_value=0.0,
+                              value=0.0 if anterior else float(sug), step=1000.0 if moneda == "ARS" else 10.0,
                               format="%.2f", key=f"{k}_imp_{periodo}_{moneda}_{forma}")
     if periodo.startswith("A cuenta"):
         en_pesos = importe * (cot if moneda == "USD" else 1)
@@ -2616,19 +2650,25 @@ def _cobrar(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
     desde = f["_hasta"] if pd.notna(f["_hasta"]) else f["_fecha_crio"]
     if meses and pd.notna(desde):
         st.caption(f"Cubre {meses:g} meses: del {desde:%d/%m/%Y} al {_mas_meses(desde, meses):%d/%m/%Y}"
-                   + (" · entra en Caja Administración con su recibo" if forma == "Efectivo" else "")
-                   + (" · llega a Caja VMR para aceptarlo" if forma in ("Mercado Pago", "Transferencia") else ""))
+                   + (" · ya cobrado: no entra en ninguna caja" if anterior else
+                      (" · entra en Caja Administración con su recibo" if forma == "Efectivo" else "")
+                      + (" · llega a Caja VMR para aceptarlo" if forma in ("Mercado Pago", "Transferencia") else "")))
     detalle = st.text_input("Detalle (opcional)", key=f"{k}_det")
-    if st.button("Registrar", type="primary", key=f"{k}_ok", icon=":material/payments:"):
+    if st.button("Cargar pago anterior" if anterior else "Registrar", type="primary", key=f"{k}_ok",
+                 icon=":material/history:" if anterior else ":material/payments:"):
         leer = ctx["leer"]
         from vitae.modulos import caja_administracion as ca
 
-        res = registrar_pago(leer(TABLA), ctx["raw_mov"], leer(ca.TABLA) if forma == "Efectivo" else None,
-                             leer(ca.TABLA_HISTORIAL) if forma == "Efectivo" else None, f["id"], usuario=ctx["usuario"],
+        con_caja = forma == "Efectivo" and not anterior
+        res = registrar_pago(leer(TABLA), ctx["raw_mov"], leer(ca.TABLA) if con_caja else None,
+                             leer(ca.TABLA_HISTORIAL) if con_caja else None, f["id"], usuario=ctx["usuario"],
                              fecha_=fecha_, forma=forma, meses=meses, importe=importe, moneda=moneda, cotizacion=cot,
-                             detalle=detalle, hoy=hoy)
+                             detalle=detalle, hoy=hoy, anterior=anterior)
         if res["error"]:
             st.error(res["error"])
+            return
+        if anterior:
+            _guardar(st, ctx, [(TABLA_MOV, res["mov"])], "Pago anterior cargado: la crio quedó al día con ese pago.")
             return
         ok = "Pago registrado." + (f" Recibo N° {ca.nro(res['recibo'])} en Caja Administración." if res["recibo"] else "")
         if res.get("vinculado"):
@@ -2715,18 +2755,23 @@ def _usar(st: Any, f: pd.Series, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
             st.error(err)
         else:
             _guardar(st, ctx, [(TABLA, x), (TABLA_MOV, m)], "Estado actualizado.")
-    if ctx["es_admin"]:
-        with st.expander("Corregir hasta cuándo está cubierta"):
-            c6, c7 = st.columns([2, 3])
-            h = c6.date_input("Cubierto hasta", value=f["_hasta"].date() if pd.notna(f["_hasta"]) else ctx["hoy"],
-                              format="DD/MM/YYYY", key=f"{k}_aj")
-            mo = c7.text_input("Motivo", key=f"{k}_ajm")
-            if st.button("Corregir", key=f"{k}_ajok"):
-                nuevo, err = ajustar_vencimiento(ctx["raw_mov"], f["id"], usuario=ctx["usuario"], hasta=h, motivo=mo)
-                if err:
-                    st.error(err)
-                else:
-                    _guardar(st, ctx, [(TABLA_MOV, nuevo)], "Vencimiento corregido.")
+
+
+def _poner_al_dia(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
+    """Fija hasta cuándo está cubierta (por defecto, el próximo aniversario de la crio), con el motivo."""
+    k = f"cr_al_{f['id']}"
+    actual = f"cubierta hasta el {f['_hasta']:%d/%m/%Y}" if pd.notna(f["_hasta"]) else "sin vencimiento cargado"
+    st.markdown(f"Hoy figura **{_e(f['_situacion'])}** · {_e(actual)}.")
+    prox = proximo_vencimiento(f["fecha_crio"], ctx["hoy"])
+    c1, c2 = st.columns([2, 3])
+    h = c1.date_input("Cubierta hasta", value=prox.date(), format="DD/MM/YYYY", key=f"{k}_h")
+    mo = c2.text_input("Motivo", key=f"{k}_m", placeholder="Pagó antes; la planilla no estaba actualizada")
+    if st.button("Poner al día", type="primary", key=f"{k}_ok", icon=":material/event_available:"):
+        nuevo, err = ajustar_vencimiento(ctx["raw_mov"], f["id"], usuario=ctx["usuario"], hasta=h, motivo=mo)
+        if err:
+            st.error(err)
+        else:
+            _guardar(st, ctx, [(TABLA_MOV, nuevo)], f"Quedó cubierta hasta el {pd.Timestamp(h):%d/%m/%Y}.")
 
 
 def _editar(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
@@ -2788,7 +2833,8 @@ def _historia(st: Any, f: pd.Series, mv: pd.DataFrame, ctx: dict[str, Any]) -> N
             imp = dinero(numero(m["importe"]), m["moneda"]) if numero(m["importe"]) else ""
             de, ha = periodos.get(m["id"], (fecha(m["desde"]), fecha(m["hasta"])))
             txt = (f"<b>{_e(t)}</b> · {_e(m['forma'])} {_e(imp)} · cubre {_e(fmt_fecha(de))} al "
-                   f"{_e(fmt_fecha(ha))}" + (f" · recibo N° {_e(m['numero_recibo'])}" if m["numero_recibo"] else ""))
+                   f"{_e(fmt_fecha(ha))}" + (f" · recibo N° {_e(m['numero_recibo'])}" if m["numero_recibo"] else "")
+                   + (" · pago anterior (ya cobrado)" if m.get("anterior") == "Sí" else ""))
         elif t in USOS:
             txt = (f"<b>{_e(t)}</b> · {_e(m['cantidad'])} {_e(unidad(f['tipo'], numero(m['cantidad'])))}"
                    + (f" · {_e(m['resultado'])}" if m["resultado"] else ""))

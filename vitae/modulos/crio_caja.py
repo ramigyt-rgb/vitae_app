@@ -57,6 +57,7 @@ def solicitudes(raw_crio: pd.DataFrame | None, raw_mov: pd.DataFrame | None,
         m["caja_destino"] = ""
     imp = m["importe"].map(cr.numero)
     p = m[(m["tipo"] == cr.PAGO) & (m["estado"] != cr.ANULADO) & m["forma"].isin(FORMAS_SOLICITUD) & (imp > 0)
+          & (m["anterior"] != "Sí")  # pago anterior (ya cobrado): no se pide en Caja VMR
           & (m["caja_destino"].map(cr._txt) == "") & (m["creado_el"].str[:10] >= SOLICITUDES_DESDE)
           & (m["usuario"] != cr.AUTOMATICO)]
     ya = _en_caja(cajas or {})
