@@ -388,6 +388,12 @@ def _suave(fecha: Any, causal: Any, concepto: Any, importe: Any, con_concepto: b
     return f"{f}|{_txt(causal)}|{_norm(concepto) if con_concepto else ''}|{float(importe):.2f}"
 
 
+def _con_saldo(fecha: Any, importe: Any, saldo: Any) -> str:
+    """Día, importe y saldo del banco: dos renglones con los tres iguales son el mismo movimiento."""
+    f = pd.Timestamp(fecha).strftime("%Y-%m-%d") if not pd.isna(pd.Timestamp(fecha)) else _txt(fecha)[:10]
+    return f"{f}|{float(importe):.2f}|{float(saldo):.2f}"
+
+
 def _emparejar(raw: pd.DataFrame | None, leido: dict[str, Any]) -> tuple[pd.DataFrame, dict[int, dict[str, Any]]]:
     """Lo nuevo del archivo y lo que ya estaba con otro saldo u orden (índice de la fila guardada → renglón del
     archivo). Primero la clave exacta y la corta; después fecha, código, concepto e importe; después sin concepto."""
@@ -396,6 +402,10 @@ def _emparejar(raw: pd.DataFrame | None, leido: dict[str, Any]) -> tuple[pd.Data
         return m.assign(_k=pd.Series(dtype=int)), {}
     ya = claves(raw)
     cortas = {clave_corta(c) for c in ya}
+    guardados0 = movimientos(raw)
+    guardados0 = guardados0[~guardados0["inicial"]] if len(guardados0) else guardados0
+    con_saldo = {_con_saldo(r["fecha"], r["importe"], r["saldo"]) for r in guardados0.to_dict("records")}
+    vistos: set[str] = set()
     exactas_m, cortas_m = set(m["clave"]), set(m["clave"].map(clave_corta))
     guardados = movimientos(raw)
     guardados = guardados[~guardados["inicial"]] if len(guardados) else guardados
@@ -408,8 +418,11 @@ def _emparejar(raw: pd.DataFrame | None, leido: dict[str, Any]) -> tuple[pd.Data
     usados: set[int] = set()
     nuevos, actualizar = [], {}
     for k, r in enumerate(m.to_dict("records")):
-        if r["clave"] in ya or clave_corta(r["clave"]) in cortas:
-            continue
+        cs = _con_saldo(r["fecha"], r["importe"], r["saldo"])
+        if r["clave"] in ya or clave_corta(r["clave"]) in cortas or cs in con_saldo or cs in vistos:
+            vistos.add(cs)
+            continue  # ya está (mismo día, importe y saldo del banco: es el mismo movimiento) o viene dos veces
+        vistos.add(cs)
         hallado = None
         for n, con in enumerate((True, False)):
             for i in pools[n].get(_suave(r["fecha"], r["causal"], r["concepto"], r["importe"], con), []):
@@ -532,11 +545,33 @@ def sin_repetidos(raw: pd.DataFrame | None) -> tuple[pd.DataFrame | None, int]:
     if mv.empty:
         return raw, 0
     imp_el = raw.get("importado_el", pd.Series("", index=raw.index)).map(_txt)
+    out = raw.copy()
+    sacar: list[int] = []
+
+    def pasar_anotaciones(quedan: list[int], van: list[int]) -> None:
+        for c in _ANOTACIONES:
+            if c not in out.columns:
+                continue
+            for j in van:
+                v = _txt(out.at[j, c])
+                destino = next((q for q in quedan if not _txt(out.at[q, c])), None)
+                if v and destino is not None:
+                    out.at[destino, c] = v
+
+    # 1) idénticos: mismo día, importe y saldo del banco (el saldo corrido no se repite en dos movimientos)
+    iguales: dict[str, list[int]] = {}
+    for r in mv.to_dict("records"):
+        iguales.setdefault(_con_saldo(r["fecha"], r["importe"], r["saldo"]), []).append(int(r["_i"]))
+    for filas in iguales.values():
+        if len(filas) > 1:
+            orden_f = sorted(filas, key=lambda i: (imp_el[i], i), reverse=True)
+            pasar_anotaciones(orden_f[:1], orden_f[1:])
+            sacar.extend(orden_f[1:])
+    mv = mv[~mv["_i"].isin(sacar)]
+    # 2) el mismo movimiento con otro saldo (otra bajada, otro orden del día)
     grupos: dict[str, list[int]] = {}
     for r in mv.to_dict("records"):
         grupos.setdefault(_suave(r["fecha"], r["causal"], r["concepto"], r["importe"]), []).append(int(r["_i"]))
-    sacar: list[int] = []
-    out = raw.copy()
     for filas in grupos.values():
         if len(filas) < 2:
             continue
@@ -548,16 +583,7 @@ def sin_repetidos(raw: pd.DataFrame | None) -> tuple[pd.DataFrame | None, int]:
             continue
         orden = sorted(filas, key=lambda i: (imp_el[i], i), reverse=True)  # la importación más nueva primero
         quedan, van = orden[:quedan_n], orden[quedan_n:]
-        for c in _ANOTACIONES:
-            if c not in out.columns:
-                continue
-            for j in van:
-                v = _txt(out.at[j, c])
-                if not v:
-                    continue
-                destino = next((q for q in quedan if not _txt(out.at[q, c])), None)
-                if destino is not None:
-                    out.at[destino, c] = v
+        pasar_anotaciones(quedan, van)
         sacar.extend(van)
     if not sacar:
         return raw, 0
