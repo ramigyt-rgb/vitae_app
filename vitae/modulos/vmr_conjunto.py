@@ -583,7 +583,7 @@ def leer_banco(leer: Callable[[str], Any], cfg: Conjunto = VMR) -> pd.DataFrame:
         raw = leer(cfg.tabla_banco)
     except Exception:
         raw = None
-    raw = bm.sin_repetidos(raw)[0] if isinstance(raw, pd.DataFrame) else None  # sin lo que entró dos veces
+    raw = bm.rearmar(bm.sin_repetidos(raw)[0])[0] if isinstance(raw, pd.DataFrame) else None  # como lo guarda el banco
     return bm.movimientos(raw)
 
 
