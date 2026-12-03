@@ -880,6 +880,10 @@ def render_farmacia_pro(
                     key=f"pedido_sugerido_descarga_{sector}",
                 )
 
+        from vitae.modulos import farmacia_reponer as _frp  # lo que falta para el mínimo, como imagen
+
+        _frp.boton(st, stock, sector, logo=logo, key=f"farm_reponer_png_{sector}")
+
         # -------------------------------------------------
         # MOVIMIENTO Y CONTROL DIARIO
         # -------------------------------------------------
@@ -1926,6 +1930,12 @@ def render_farmacia_pro(
                        "Sugerido a pedir: lo necesario para llegar al doble del mínimo.")
             st.dataframe(reponer, use_container_width=True, hide_index=True,
                          height=min(42 + 35 * len(reponer), 420))
+        from vitae.modulos import farmacia_reponer as _frp
+
+        _c_rep = st.columns(2)
+        for _col_rep, _sec_rep in zip(_c_rep, ("farmacia", "quirofano")):
+            with _col_rep:
+                _frp.boton(st, stock, _sec_rep, logo=logo, key=f"farm_resumen_reponer_png_{_sec_rep}")
 
         # Vencimientos
         filas = []
