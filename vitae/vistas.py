@@ -17081,6 +17081,17 @@ def _di_vm_read_uploaded_bytes(
         )
         for sheet_name in excel.sheet_names
     }
+    # Períodos tipeados como «dic-25»: la hoja los guarda como fecha del año en curso con formato mes-día; se leen
+    # como se ven (diciembre 2025), no con el año guardado (vitae/core/excel_fechas.py).
+    if lower.endswith((".xlsx", ".xlsm")):
+        try:
+            from vitae.core import excel_fechas as _xf
+
+            for hoja_xf, celdas_xf in _xf.fechas_mes_dia(content).items():
+                if hoja_xf in matrices:
+                    matrices[hoja_xf] = _xf.aplicar(matrices[hoja_xf], celdas_xf)
+        except Exception:
+            pass
     return matrices, filename
 
 
