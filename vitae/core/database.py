@@ -4,6 +4,7 @@
 import json
 import re
 import threading
+import time
 import uuid
 import gspread
 try:
@@ -117,6 +118,13 @@ _cache_lock = threading.RLock()
 _cache_tablas: Dict[str, pd.DataFrame] = {}
 _cache_generacion: str | None = None
 _cache_hojas: Dict[str, Any] = {}
+# Velocidad (Ramiro, 4/12/2026): al guardar, la app ya sabe cómo quedó la pestaña (la deja en memoria). Antes,
+# cada guardado de cualquier usuario descartaba TODAS las tablas y la próxima pantalla las volvía a bajar todas de
+# Google (lento para todos). Ahora un guardado sólo cambia su pestaña; el resto se relee igual cada 5 minutos o con
+# «Actualizar».
+_cache_cargado_el: float = 0.0   # última vez que se descartó todo (lectura completa)
+_escrito_el: float = 0.0         # último guardado hecho por la app
+_VENTANA_ESCRITURA = 15.0        # segundos: un «limpiar caché» justo después de guardar no relee todo
 
 # Tablas que se precargan juntas. "convenios" se excluye porque esa hoja
 # maestra no se usa (el módulo lee convenios_vm / convenios_vmr).
@@ -196,11 +204,16 @@ def _leer_tablas_en_lote(tablas: List[str]) -> Dict[str, pd.DataFrame]:
 
 
 def get_df(table: str) -> pd.DataFrame:
-    global _cache_generacion
+    global _cache_generacion, _cache_cargado_el
     generacion = _generacion_cache()
     with _cache_lock:
         if _cache_generacion != generacion:
-            _cache_tablas.clear()
+            ahora = time.time()
+            recien_guardado = (ahora - _escrito_el) < _VENTANA_ESCRITURA
+            vigente = (ahora - _cache_cargado_el) < _CACHE_TTL_SEGUNDOS
+            if not (recien_guardado and vigente):  # vencido o «Actualizar»: se relee todo
+                _cache_tablas.clear()
+                _cache_cargado_el = ahora
             _cache_generacion = generacion
         if table in _cache_tablas:
             return _cache_tablas[table].copy()
@@ -228,8 +241,19 @@ def get_df(table: str) -> pd.DataFrame:
 def _limpiar_cache_tablas() -> None:
     """Descarta las tablas en memoria (la próxima lectura va a Google Sheets)
     sin borrar el resto de los cálculos cacheados de la app."""
+    global _escrito_el
     with _cache_lock:
         _cache_tablas.clear()
+        _escrito_el = 0.0
+
+
+def releer_todo() -> None:
+    """«Actualizar»: todo se vuelve a leer de Google Sheets (también lo editado a mano en la planilla)."""
+    _limpiar_cache_tablas()
+    try:
+        st.cache_data.clear()
+    except Exception:
+        pass
 
 
 # Compatibilidad: el editor de Facturación llama a get_df.clear() para forzar
@@ -395,11 +419,13 @@ def sync_df_to_sheet(table: str, df: pd.DataFrame, limpiar_cache: bool = True) -
             ws.batch_clear(sobrantes)
     except gspread.exceptions.APIError as exc:
         raise _explicar_error_sheets(exc, table) from exc
+    global _escrito_el
+    with _cache_lock:
+        # La pestaña queda en memoria tal como se va a leer (mismos textos): no hace falta bajarla de nuevo.
+        _cache_tablas[table] = _valores_a_df(data)
+        _escrito_el = time.time()
     if limpiar_cache:
-        st.cache_data.clear()
-    else:
-        with _cache_lock:
-            _cache_tablas[table] = df.copy()
+        st.cache_data.clear()  # cálculos que dependen de los datos; las demás tablas siguen en memoria
     return 0 if df.empty else len(df)
 
 

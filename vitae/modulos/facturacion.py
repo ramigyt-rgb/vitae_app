@@ -1131,7 +1131,12 @@ def _encabezado(module_name: str, company: str, key: str) -> None:
         )
     with der:
         if st.button("Actualizar", icon=":material/refresh:", key=f"{key}_refresh", use_container_width=True, help="Volver a leer la planilla"):
-            st.cache_data.clear()
+            try:
+                from vitae.core.database import releer_todo
+
+                releer_todo()
+            except Exception:
+                st.cache_data.clear()
             st.rerun()
 
 
