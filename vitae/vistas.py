@@ -638,6 +638,16 @@ def _vitae_excel_bytes(df: pd.DataFrame, sheet_name: str = "Datos") -> bytes:
     return buffer.getvalue()
 
 
+def _vitae_releer_todo() -> None:
+    """«Actualizar»: todo de nuevo desde Google Sheets."""
+    try:
+        from vitae.core.database import releer_todo
+
+        releer_todo()
+    except Exception:
+        _vitae_invalidate_data_cache()
+
+
 def _vitae_invalidate_data_cache() -> None:
     """Invalida caches de lectura después de escrituras o actualización manual."""
     try:
@@ -1225,7 +1235,7 @@ def _auth_render_session_bar() -> None:
             help="Vuelve a leer los datos de Google Sheets.",
             use_container_width=True,
         ):
-            _vitae_invalidate_data_cache()
+            _vitae_releer_todo()
             st.rerun()
         if c_out.button("Salir", icon=":material/logout:", key=f"vitae_logout_{current_module}", use_container_width=True):
             _auth_logout()
@@ -13765,7 +13775,7 @@ def render_convenios_pro() -> None:
         st.write("")
         st.write("")
         if st.button("Actualizar", use_container_width=True, key="convenios_actualizar"):
-            st.cache_data.clear()
+            _vitae_releer_todo()
             st.rerun()
 
     if guardar_sheet:
@@ -15218,7 +15228,7 @@ def render_deuda_total_pro(
         st.write("")
         st.write("")
         if st.button("Actualizar", key="dt_refresh", use_container_width=True):
-            st.cache_data.clear()
+            _vitae_releer_todo()
             st.rerun()
         st.caption(f"Corte del sistema: {today.strftime('%d/%m/%Y')}")
 
@@ -19069,7 +19079,7 @@ def render_planes_pagos_prestamos_pro(
         st.write("")
         st.write("")
         if st.button("Actualizar", key=f"pp_refresh_{table}", use_container_width=True):
-            st.cache_data.clear()
+            _vitae_releer_todo()
             st.rerun()
         st.caption(f"Actualizado: {today.strftime('%d/%m/%Y')}")
 
