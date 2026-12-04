@@ -187,6 +187,8 @@ def _partes_efectivo(de: pd.DataFrame, moneda: str, cfg: Conjunto) -> pd.DataFra
     pendiente queda «en camino»; los cobros por Mercado Pago sin confirmar también."""
     mod = modulo_efectivo(cfg)
     x = de[~de["_historico"] & de["_activo"] & (de["moneda"] == moneda) & de["_fecha"].notna()]
+    if "_prof" in x.columns:  # la plata de los profesionales (y lo que se les entrega) no es de VMR
+        x = x[~x["_prof"].astype(bool)]
     imp = x["_importe"].astype(float)
     ing = x["_ingreso"].astype(float)
     mp_pend = imp.where((x["tipo"] == mod.INGRESO) & x["_mp"] & (x["mp_estado"] != mod.CONFIRMADA), 0.0)
@@ -498,6 +500,8 @@ def flujo(d: pd.DataFrame, m: pd.DataFrame, pases: set[str], cfg: Conjunto = VMR
     if de is not None and isinstance(de, pd.DataFrame) and not de.empty and "_historico" in de.columns:
         mod = modulo_efectivo(cfg)
         x = de[~de["_historico"] & de["_activo"] & (de["moneda"] == "ARS") & de["_fecha"].notna()]
+        if "_prof" in x.columns:  # lo de los profesionales no es de VMR
+            x = x[~x["_prof"].astype(bool)]
         for r in x.to_dict("records"):
             imp, med = float(r["_importe"]), bool(r["_medicacion"])
             if r["tipo"] == mod.INGRESO and not r["_mp"] and imp > 0.004:
