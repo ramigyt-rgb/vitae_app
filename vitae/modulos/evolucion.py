@@ -621,16 +621,18 @@ def _caja_recepcion(df: pd.DataFrame | None, tabla: str) -> list[pd.DataFrame]:
         empresa = VMR
     d = cx.preparar(df)
     i = d[(d["tipo"] == cx.INGRESO) & d["_activo"] & (d["_mes"] != "")]
-    if "_prof" in i.columns:  # lo cobrado para un profesional no es ingreso de VMR
-        i = i[~i["_prof"].astype(bool)]
     if i.empty:
         return []
+    # rendición a los médicos: se descuenta de lo cobrado (es plata de ellos)
+    recibos = _filas("Caja Administración / Quirófano", "recibos", empresa, "n", i["_mes"], [1] * len(i))
+    r = d[(d["tipo"] == getattr(cx, "RENDICION_PROF", "\0")) & d["_activo"] & (d["_mes"] != "")]
+    if len(r):
+        i = pd.concat([i, r.assign(_importe=-r["_importe"])], ignore_index=True)
     F = "Caja Administración / Quirófano"
     mon = i["moneda"].map(lambda v: "USD" if _txt(v).upper() == "USD" else "ARS")
     nombre = cx.NOMBRE
     return [_filas(F, "recep", empresa, mon, i["_mes"], i["_importe"]),
-            _filas(F, "recep", empresa, mon, i["_mes"], i["_importe"], "Caja", [nombre] * len(i)),
-            _filas(F, "recibos", empresa, "n", i["_mes"], [1] * len(i))]
+            _filas(F, "recep", empresa, mon, i["_mes"], i["_importe"], "Caja", [nombre] * len(i)), recibos]
 
 
 def _proveedores(df: pd.DataFrame | None, empresa: str) -> list[pd.DataFrame]:
@@ -957,8 +959,6 @@ def saldos(dfs: dict[str, pd.DataFrame], mes: str, preparadores: dict[str, Calla
             d = cx.preparar(df)
             for mon in ("ARS", "USD"):
                 v = cx.saldo(d, mon, hasta=D + pd.Timedelta(days=1))
-                if hasattr(cx, "PROFESIONALES"):  # la plata de los profesionales no es disponible de VMR
-                    v -= cx.saldo(d, mon, hasta=D + pd.Timedelta(days=1), rubro=cx.PROFESIONALES)
                 if abs(v) > 0.004:
                     out.append(_filas("Caja Administración / Quirófano", "disp_recep", empresa, mon, [mes], [v],
                                       "Caja", [cx.NOMBRE]))
