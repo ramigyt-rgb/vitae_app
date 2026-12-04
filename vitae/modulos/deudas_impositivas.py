@@ -54,9 +54,11 @@ EMPRESA = {
 
 RENTAS, F931, ANTICIPOS, GANANCIAS, IVA, OTROS, SINDICATO = (
     "Rentas", "F931", "Anticipos de Ganancias", "Ganancias", "IVA", "Otros impuestos", "Sindicato")
+MUNICIPAL = "Municipalidad"  # TISH / TISHH (Ramiro, 4/12/2026: no es ARCA)
 SECCIONES_ARCA = [F931, ANTICIPOS, GANANCIAS, IVA, OTROS]
-SECCIONES = [RENTAS] + SECCIONES_ARCA + [SINDICATO]
-BLOQUES = ["Rentas", "ARCA (AFIP)", "Sindicatos"]
+SECCIONES = [RENTAS] + SECCIONES_ARCA + [MUNICIPAL, SINDICATO]
+BLOQUES = ["Rentas", "ARCA (AFIP)", "Municipalidad", "Sindicatos"]
+_BLOQUE_SECCION = {RENTAS: "Rentas", SINDICATO: "Sindicatos", MUNICIPAL: "Municipalidad"}
 MARCAS = ["", "Amarillo", "Salmón"]
 FONDO_MARCA = {"Amarillo": "#FFF3A6", "Salmón": "#FBE1D3"}
 
@@ -65,7 +67,7 @@ CODIGOS_F931 = [
     "312 - ASEG.RIESGO DE TRABAJO L 24557", "351 - CONTRIBUCIONES SEG SOCIAL", "352 - CONTRIBUCIONES OBRA SOCIAL",
 ]
 IMPUESTO_POR_DEFECTO = {RENTAS: "Activ. Economicas | DDJJ Mensual", ANTICIPOS: "10 - GANANCIAS Anticipos",
-                        IVA: "DDJJ Mensual", GANANCIAS: "Ganancias DDJJ", OTROS: ""}
+                        IVA: "DDJJ Mensual", GANANCIAS: "Ganancias DDJJ", OTROS: "", MUNICIPAL: "TISHH"}
 
 COLUMNAS = [
     "id_registro", "seccion", "organismo", "impuesto", "periodo", "fecha_vencimiento", "capital", "intereses",
@@ -113,7 +115,7 @@ def periodo_planilla(periodo: str, seccion: str) -> str:
     if not re.fullmatch(r"\d{4}-\d{2}", str(periodo or "")):
         return str(periodo or "")
     anio, mes = int(periodo[:4]), int(periodo[5:])
-    if seccion in (F931, ANTICIPOS, GANANCIAS, IVA, OTROS):
+    if seccion in (F931, ANTICIPOS, GANANCIAS, IVA, OTROS, MUNICIPAL):
         return f"{anio}{mes:02d}"
     return f"{_MESES[mes - 1]}-{anio % 100:02d}"
 
@@ -123,6 +125,8 @@ def seccion_de(organismo: str, impuesto: str, sindical: bool = False) -> str:
     t = f"{o} {i}"
     if sindical or any(x in o for x in ("atsa", "fatsa", "sindic", "uocra", "uatre", "osecac", "faecys")):
         return SINDICATO
+    if re.search(r"\btish", t) or any(x in t for x in ("municip", "seguridad e higiene")):
+        return MUNICIPAL
     if any(x in t for x in ("renta", "dgr", "ingresos brutos", "activ. econ", "actividades econ")):
         return RENTAS
     if "931" in t or re.match(r"^(28|301|302|312|351|352)\s*-", i) or any(
@@ -176,6 +180,9 @@ def normalizar(df: pd.DataFrame | None) -> pd.DataFrame:
     sindical = (d["cuota_sindical"].abs() + d["cuota_solidaridad"].abs() + d["contribucion_convencional"].abs()) > 0
     d["seccion"] = [(_texto(s) if _texto(s) in SECCIONES else seccion_de(o, i, bool(si)))
                     for s, o, i, si in zip(d["seccion"], d["organismo"], d["impuesto"], sindical)]
+    # Lo cargado antes como «Otros impuestos» (TISH) pasa a Municipalidad.
+    d["seccion"] = [MUNICIPAL if s == OTROS and seccion_de(o, i) == MUNICIPAL else s
+                    for s, o, i in zip(d["seccion"], d["organismo"], d["impuesto"])]
     # Deuda total: la cargada, o la suma de sus componentes.
     componentes = d[["capital", "intereses", "cuota_sindical", "cuota_solidaridad", "contribucion_convencional"]].sum(axis=1)
     d["deuda_total"] = [t if abs(t) > 0.004 else c for t, c in zip(d["deuda_total"], componentes)]
@@ -188,8 +195,9 @@ def normalizar(df: pd.DataFrame | None) -> pd.DataFrame:
     d["observaciones"] = d["observaciones"].map(_texto)
     d["estado"] = ["Pagada" if s <= 0.004 and t > 0.004 else (_texto(e) or "Pendiente")
                    for s, t, e in zip(d["saldo"], d["deuda_total"], d["estado"])]
-    d["_bloque"] = ["Rentas" if s == RENTAS else "Sindicatos" if s == SINDICATO else "ARCA (AFIP)" for s in d["seccion"]]
-    d["organismo"] = [o or ({RENTAS: "RENTAS", SINDICATO: "SINDICATO"}.get(s, s.upper())) for o, s in zip(d["organismo"], d["seccion"])]
+    d["_bloque"] = [_BLOQUE_SECCION.get(s, "ARCA (AFIP)") for s in d["seccion"]]
+    d["organismo"] = [o or ({RENTAS: "RENTAS", SINDICATO: "SINDICATO", MUNICIPAL: "MUNICIPALIDAD"}.get(s, s.upper()))
+                      for o, s in zip(d["organismo"], d["seccion"])]
     d["_grupo"] = [o.upper() if s == SINDICATO else s for o, s in zip(d["organismo"], d["seccion"])]
     d["_orden"] = range(len(d))
     return d
@@ -486,6 +494,8 @@ def html_bloque_impuestos(d: pd.DataFrame, bloque: str, hoy: pd.Timestamp) -> st
               '<div style="text-align:right">Intereses</div><div style="text-align:right">Deuda total</div></div>']
     if bloque == "Rentas":
         grupos = [("RENTAS", _orden_periodo(x, descendente=True))]
+    elif bloque == "Municipalidad":
+        grupos = [(imp.upper() or "MUNICIPALIDAD", _orden_periodo(g)) for imp, g in x.groupby("impuesto", sort=True)]
     else:
         grupos = []
         for seccion in SECCIONES_ARCA:
@@ -546,7 +556,7 @@ def html_sindicato(x: pd.DataFrame, nombre: str, hoy: pd.Timestamp) -> str:
 def html_planilla(d: pd.DataFrame, hoy: pd.Timestamp, bloques: list[str] | None = None) -> str:
     bloques = bloques or BLOQUES
     partes = [_CSS]
-    for b in ("Rentas", "ARCA (AFIP)"):
+    for b in ("Rentas", "ARCA (AFIP)", "Municipalidad"):
         if b in bloques:
             partes.append(html_bloque_impuestos(d, b, hoy))
     if "Sindicatos" in bloques:
@@ -575,7 +585,7 @@ def excel(d: pd.DataFrame, tabla: str) -> bytes:
     ws.append(["", f"DEUDAS {nombre}", "", "", cuit])
     ws.cell(1, 2).font = Font(bold=True)
     act = d[d["saldo"] > 0.004]
-    for bloque in ("Rentas", "ARCA (AFIP)"):
+    for bloque in ("Rentas", "ARCA (AFIP)", "Municipalidad"):
         x = act[act["_bloque"] == bloque]
         if x.empty:
             continue
@@ -583,7 +593,7 @@ def excel(d: pd.DataFrame, tabla: str) -> bytes:
         ws.append(["", "IMPUESTO", "PERIODO", "FECHA DE VTO", "CAPITAL", "INTERESES", "DEUDA TOTAL"])
         for c in ws[ws.max_row][1:7]:
             c.fill, c.font = gris, Font(bold=True)
-        secciones = [RENTAS] if bloque == "Rentas" else SECCIONES_ARCA
+        secciones = [RENTAS] if bloque == "Rentas" else [MUNICIPAL] if bloque == "Municipalidad" else SECCIONES_ARCA
         for seccion in secciones:
             s = x[x["seccion"] == seccion]
             claves = sorted(s["periodo"].unique(), key=lambda p: p or "9999-99") if seccion == F931 else [None]
@@ -591,7 +601,8 @@ def excel(d: pd.DataFrame, tabla: str) -> bytes:
                 g = s if per is None else s[s["periodo"] == per]
                 g = _orden_periodo(g, descendente=seccion == RENTAS) if per is None else g
                 for k, (_, f) in enumerate(g.iterrows()):
-                    grupo = {RENTAS: "RENTAS", ANTICIPOS: "ANTICIPO GANANCIAS"}.get(seccion, seccion.upper()) if k == 0 else ""
+                    grupo = {RENTAS: "RENTAS", ANTICIPOS: "ANTICIPO GANANCIAS", MUNICIPAL: "MUNICIPALIDAD"}.get(
+                        seccion, seccion.upper()) if k == 0 else ""
                     ws.append([grupo, f["impuesto"], periodo_planilla(f["periodo"], seccion),
                                f["_vto"].to_pydatetime() if pd.notna(f["_vto"]) else None,
                                f["capital"] or None, f["intereses"] or None, f["saldo"]])
@@ -738,6 +749,8 @@ def render_deudas(
          "#8C2853"),
         ("Rentas", pesos(t["Rentas"], 0), f"{t['Rentas_n']} obligaciones", "#2F6F8F"),
         ("ARCA (AFIP)", pesos(t["ARCA (AFIP)"], 0), f"{t['ARCA (AFIP)_n']} obligaciones", "#B14E5E"),
+        *([("Municipalidad", pesos(t["Municipalidad"], 0), f"{t['Municipalidad_n']} obligaciones", "#5F7F5F")]
+          if t["Municipalidad_n"] else []),
         ("Sindicatos", pesos(t["Sindicatos"], 0), f"{t['Sindicatos_n']} períodos", "#C58A32"),
     ])
 
@@ -774,10 +787,11 @@ def render_deudas(
 
     # ---- Cargar ------------------------------------------------------------
     if seccion == "Cargar":
-        tipo = st.segmented_control("Qué cargar", ["F931 de un período", "Rentas", "Ganancias / IVA / otro", "Sindicato"],
+        tipo = st.segmented_control("Qué cargar", ["F931 de un período", "Rentas", "Ganancias / IVA / otro", "Municipalidad",
+                                                   "Sindicato"],
                                     default="F931 de un período", key=f"{k}tipo") or "F931 de un período"
         existentes = sorted(d.loc[d["seccion"] == SINDICATO, "_grupo"].unique()) if not d.empty else []
-        secc = RENTAS
+        secc = MUNICIPAL if tipo == "Municipalidad" else RENTAS
         if tipo == "Ganancias / IVA / otro":
             secc = st.segmented_control("Sección", [ANTICIPOS, GANANCIAS, IVA, OTROS], default=ANTICIPOS,
                                         key=f"{k}secc") or ANTICIPOS
@@ -837,7 +851,8 @@ def render_deudas(
                                "cuota_sindical": cs, "cuota_solidaridad": so, "contribucion_convencional": cc})
         else:
             if cap + inte > 0.004 and impuesto.strip():
-                organismo = {RENTAS: "RENTAS", ANTICIPOS: "ANTICIPO GANANCIAS"}.get(secc, secc.upper())
+                organismo = {RENTAS: "RENTAS", ANTICIPOS: "ANTICIPO GANANCIAS", MUNICIPAL: "MUNICIPALIDAD"}.get(
+                    secc, secc.upper())
                 nuevas.append({"seccion": secc, "organismo": organismo, "impuesto": impuesto.strip(),
                                "capital": cap, "intereses": inte})
         if not periodo:
@@ -960,7 +975,8 @@ def render_deudas(
             return
         ti = totales(importado, hoy)
         st.caption(f"{len(importado)} deudas · Rentas {pesos(ti['Rentas'])} · ARCA {pesos(ti['ARCA (AFIP)'])} · "
-                   f"Sindicatos {pesos(ti['Sindicatos'])}")
+                   + (f"Municipalidad {pesos(ti['Municipalidad'])} · " if ti["Municipalidad_n"] else "")
+                   + f"Sindicatos {pesos(ti['Sindicatos'])}")
         st.markdown(html_planilla(importado, hoy), unsafe_allow_html=True)
         reemplazar = st.toggle("Reemplazar lo que hay cargado", value=True, key=f"{k}imp_rep")
         if st.button(f"Importar {len(importado)} deudas", type="primary", key=f"{k}imp_ok", icon=":material/upload_file:"):
