@@ -876,8 +876,64 @@ def _auth_set_session(user_row: pd.Series | dict[str, Any]) -> None:
 
 def _auth_logout() -> None:
     for key in ["vitae_auth_user", "vitae_auth_at", "vitae_auth_failures", "vitae_auth_lock_until",
-                "vitae_current_module", "vitae_ultima_actividad", "vitae_2fa_pendiente", "vitae_2fa_nuevo"]:
+                "vitae_current_module", "vitae_ultima_actividad", "vitae_2fa_pendiente", "vitae_2fa_nuevo",
+                "vitae_cookie_at", "vitae_huella"]:
         st.session_state.pop(key, None)
+    # La sesión guardada en el navegador se borra y no se retoma en esta pestaña (vitae/core/sesion.py).
+    st.session_state["vitae_sin_retomar"] = True
+    st.session_state["vitae_cookie_borrar"] = True
+
+
+def _auth_retomar() -> dict[str, Any] | None:
+    """Retoma el ingreso con la sesión guardada en el navegador (recargar, cerrar la pestaña, volver al celular)."""
+    if st.session_state.get("vitae_sin_retomar"):
+        return None
+    try:
+        from vitae.core import sesion as _ses
+
+        tok = _ses.leer()
+        if not tok:
+            return None
+        st.session_state["vitae_sin_retomar"] = True  # se intenta una sola vez por pestaña
+        usuario = _ses.usuario_de(tok).strip().lower()
+        users = _auth_load_users()
+        m = users[users["usuario"] == usuario] if usuario else users.iloc[0:0]
+        if m.empty or not _auth_bool(m.iloc[0].get("activo")):
+            return None
+        row = m.iloc[0]
+        if not _ses.valido(tok, _ses.huella(row.get("password_hash", ""), row.get("password_salt", ""))):
+            return None
+        _auth_set_session(row)
+        try:
+            from vitae.core import seguridad as _seg
+
+            _seg.registrar_acceso(usuario, "Sesión retomada", _auth_ip())
+        except Exception:
+            pass
+        return _auth_current_user()
+    except Exception:
+        return None
+
+
+def _auth_guardar_sesion_navegador() -> None:
+    """Renueva la sesión guardada en el navegador mientras se usa la app (como mucho una vez por minuto)."""
+    try:
+        ahora_ = time.time()
+        if ahora_ - float(st.session_state.get("vitae_cookie_at", 0) or 0) < 60:
+            return
+        from vitae.core import sesion as _ses
+
+        user = _auth_current_user() or {}
+        tok = _ses.emitir(str(user.get("usuario", "")), str(st.session_state.get("vitae_huella", "")),
+                          _auth_minutos_sesion())
+        if not tok:
+            return
+        import streamlit.components.v1 as _comp
+
+        _comp.html(_ses.html_poner(tok, _auth_minutos_sesion()), height=0)
+        st.session_state["vitae_cookie_at"] = ahora_
+    except Exception:
+        pass
 
 
 def render_vitae_login() -> None:
@@ -957,6 +1013,14 @@ def render_vitae_login() -> None:
         st.markdown('<div class="vitae-security-note">Las contraseñas se almacenan con hash PBKDF2-SHA256 y salt individual; nunca se guarda la contraseña en texto plano.</div>', unsafe_allow_html=True)
         return
 
+    if st.session_state.pop("vitae_cookie_borrar", False):
+        try:
+            import streamlit.components.v1 as _comp
+            from vitae.core import sesion as _ses
+
+            _comp.html(_ses.html_borrar(), height=0)
+        except Exception:
+            pass
     if st.session_state.pop("vitae_sesion_vencida", False):
         st.info("Tu sesión se cerró por inactividad. Volvé a ingresar.")
     if st.session_state.get("vitae_2fa_pendiente"):
@@ -1080,13 +1144,13 @@ def _auth_minutos_sesion() -> int:
     try:
         from vitae.core.config import _secret
 
-        return max(int(float(str(_secret("SESION_MINUTOS", "") or 60))), 5)
+        return max(int(float(str(_secret("SESION_MINUTOS", "") or 30))), 5)  # Ramiro: 30 minutos sin uso
     except Exception:
-        return 60
+        return 30
 
 
 def _auth_require_login_and_permission(verificar_pantalla: bool = True) -> None:
-    user = _auth_current_user()
+    user = _auth_current_user() or _auth_retomar()
     if not user:
         render_vitae_login()
         st.stop()
@@ -1116,6 +1180,12 @@ def _auth_require_login_and_permission(verificar_pantalla: bool = True) -> None:
         st.stop()
 
     fresh = dict(current_match.iloc[0])
+    try:
+        from vitae.core import sesion as _ses
+
+        st.session_state["vitae_huella"] = _ses.huella(fresh.get("password_hash", ""), fresh.get("password_salt", ""))
+    except Exception:
+        pass
     for k in _DATOS_SECRETOS_USUARIO:
         fresh.pop(k, None)
     st.session_state["vitae_auth_user"] = fresh
@@ -1140,6 +1210,7 @@ def _auth_render_session_bar() -> None:
     initials = "".join(part[0] for part in name.split()[:2]).upper() or "U"
     current_module = str(st.session_state.get("vitae_current_module", "home") or "home")
     with st.sidebar:
+        _auth_guardar_sesion_navegador()
         st.divider()
         st.markdown(
             f'''<div class="vitae-user-chip"><div class="vitae-user-avatar">{html.escape(initials)}</div>
@@ -1902,6 +1973,8 @@ def _render_vitae_app_shell() -> None:
         """
         <style>
         @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+        /* el iframe invisible que guarda la sesión en el navegador no ocupa lugar */
+        [data-testid="stElementContainer"]:has(iframe[height="0"]){display:none}
         :root {
             --vitae-navy: #2A0F1C;
             --vitae-blue: #8C2853;
@@ -22202,6 +22275,8 @@ def render_facturacion_pro(
             guardar_cajas=lambda df_nuevo: sync_df_to_sheet("pagos_pendientes_cajas", df_nuevo),
             selector=_vitae_lazy_selector,
             mostrar_error=lambda msg, exc: _vitae_render_error(msg, exc, context=f"pagos_pendientes:{table}"),
+            leer_planes=lambda: get_df("planes_pagos_prestamos"),  # el renglón de planes VMR sale de Planes de pagos
+            guardar_planes=lambda df_nuevo: sync_df_to_sheet("planes_pagos_prestamos", df_nuevo),
         )
         return
 

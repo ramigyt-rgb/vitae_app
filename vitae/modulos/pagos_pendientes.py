@@ -278,6 +278,15 @@ def normalizar(df: pd.DataFrame | None) -> pd.DataFrame:
     return d
 
 
+def es_renglon_planes_vmr(f: Any) -> bool:
+    """El renglón de planes de pagos y préstamos de VMR (se calcula desde Planes de pagos: pagos_planes_vmr)."""
+    if _texto(f["categoria"]) == CATEGORIA_REFERENCIAS:
+        return False
+    t = _sin_acentos(f"{f['categoria']} {f['concepto']}")
+    c = _sin_acentos(f["concepto"])
+    return "plan" in t and ("reproductiva" in c or bool(re.search(r"\bvmr\b", c)))
+
+
 def estado_de(importe: float, pagado: float, categoria: str = "") -> str:
     if categoria == CATEGORIA_REFERENCIAS:
         return "Referencia"
@@ -378,6 +387,8 @@ def saldo_mes_vigente(df: pd.DataFrame | None) -> float:
     meses contaría la misma deuda varias veces.
     """
     d = normalizar(df)
+    if not d.empty:  # los planes VMR ya cuentan en Planes de pagos: no se suman dos veces
+        d = d[[not es_renglon_planes_vmr(f) for _, f in d.iterrows()]]
     meses = [m for m in meses_disponibles(d) if m != "Sin mes"]
     if not meses:
         return float(d["saldo"].sum()) if not d.empty else 0.0
@@ -773,6 +784,11 @@ _CSS = """
 .pp2-saldo.ok{color:#5F9D78;font-weight:500}
 .pp2-saldo.na{color:#B9AEB4;font-weight:400}
 .pp2-meta{display:none}
+.pp2-det{grid-column:1 / -1;margin:.15rem 0 .1rem;padding:.3rem .6rem;border-left:3px solid #E6D3DD;background:#FBF8FA;border-radius:6px}
+.pp2-det-l{display:grid;grid-template-columns:minmax(0,1fr) 132px 86px;gap:.5rem;font-size:.8rem;color:#5D5258;padding:.12rem 0}
+.pp2-det-l span:first-child{min-width:0;overflow-wrap:anywhere}
+.pp2-det-e{text-align:right;font-weight:600;color:#9A6A1F}
+.pp2-det-e.ok{color:#5F9D78}.pp2-det-e.mal{color:#B14E5E}
 .pp2-chip{display:inline-block;padding:.12rem .5rem;border-radius:999px;font-size:.72rem;font-weight:600;color:#fff;white-space:nowrap}
 .pp2-chip.none{background:#fff;color:#9A8F95;border:1px dashed #CFC6CB;font-weight:500}
 .pp2-tag{display:inline-block;margin-left:.35rem;padding:.05rem .42rem;border-radius:6px;font-size:.68rem;font-weight:600;vertical-align:middle}
@@ -801,6 +817,7 @@ _CSS = """
  .pp2-cols{display:none}
  .pp2-row,.pp2-total{grid-template-columns:minmax(0,1fr) auto;gap:.15rem .6rem;padding:.55rem .75rem}
  .pp2-row .pp2-per,.pp2-row .pp2-monto,.pp2-row .pp2-pag,.pp2-row .pp2-caja-col{display:none}
+ .pp2-det-l{grid-template-columns:minmax(0,1fr) auto auto}
  .pp2-meta{display:block;grid-column:1 / -1;font-size:.75rem;color:#8A7F85;font-variant-numeric:tabular-nums}
  .pp2-total .pp2-per,.pp2-total .pp2-monto,.pp2-total .pp2-pag,.pp2-total .pp2-caja-col{display:none}
  .pp2-cat-head{flex-direction:column;align-items:flex-start;gap:.15rem;padding:.55rem .75rem}
@@ -846,8 +863,27 @@ def _fila_html(f: pd.Series) -> str:
         f'{saldo}'
         f'<div class="pp2-caja-col" style="text-align:right">{_chip(f["cubre"])}</div>'
         f'<div class="pp2-meta">{e(meta)}</div>'
+        f'{_detalle_planes_html(f.get("_planes"))}'
         '</div>'
     )
+
+
+def _detalle_planes_html(cuotas: Any) -> str:
+    if not isinstance(cuotas, list):
+        return ""
+    if not cuotas:
+        return '<div class="pp2-det"><div class="pp2-det-l"><span>Sin cuotas de VMR en Planes de pagos para este mes</span></div></div>'
+    e = html.escape
+    lineas = []
+    for q in cuotas:
+        plan = " · ".join(x for x in (q["acreedor"], f"N° {q['identificador']}" if q["identificador"] else "",
+                                       q["unidad"]) if x)
+        per = nombre_mes(q["periodo"])
+        clase = {"Pagada": "ok", "Atrasada": "mal", "Impaga": "mal"}.get(q["estado"], "")
+        lineas.append(f'<div class="pp2-det-l"><span>{e(plan)} — {e(per)}</span>'
+                      f'<span class="pp2-num">{pesos(q["importe"])}</span>'
+                      f'<span class="pp2-det-e {clase}">{e(q["estado"])}</span></div>')
+    return f'<div class="pp2-det">{"".join(lineas)}</div>'
 
 
 def planilla_html(df_mes: pd.DataFrame) -> str:
@@ -942,8 +978,19 @@ def render_pagos_pendientes(
     guardar_cajas: Callable[[pd.DataFrame], Any] | None = None,
     selector: Callable[..., str] | None = None,
     mostrar_error: Callable[[str, Exception], None] | None = None,
+    leer_planes: Callable[[], pd.DataFrame] | None = None,
+    guardar_planes: Callable[[pd.DataFrame], Any] | None = None,
 ) -> None:
     datos = normalizar(df_original)
+    planes_raw: pd.DataFrame | None = None
+    if leer_planes is not None:
+        try:
+            from vitae.modulos import pagos_planes_vmr as ppv
+
+            planes_raw = leer_planes()
+            datos = ppv.vincular(datos, planes_raw)
+        except Exception:
+            planes_raw = None
 
     def _error(msg: str, exc: Exception) -> None:
         if mostrar_error:
@@ -960,6 +1007,44 @@ def render_pagos_pendientes(
         _subir_rev()
         st.toast(aviso, icon=":material/check_circle:")
         st.rerun()
+
+    def _pagar_planes_vmr(fila: pd.Series, datos: pd.DataFrame, planes_raw: pd.DataFrame | None, mes: str) -> None:
+        """Pago del renglón de planes VMR: se eligen las cuotas y quedan pagadas en Planes de pagos."""
+        from vitae.modulos import pagos_planes_vmr as ppv
+
+        q = pd.DataFrame(fila["_planes"])
+        q = q[~q["pagada"]].reset_index(drop=True)
+        tabla = pd.DataFrame({"Pagar": True, "Plan": [" · ".join(x for x in (a, f"N° {i}" if i else "", u) if x)
+                                                      for a, i, u in zip(q["acreedor"], q["identificador"], q["unidad"])],
+                              "Cuota": q["periodo"].map(nombre_mes), "Monto": q["importe"], "Estado": q["estado"]})
+        ed = st.data_editor(tabla, hide_index=True, use_container_width=True, num_rows="fixed",
+                            disabled=["Plan", "Cuota", "Monto", "Estado"], key=f"pp2_pago_planes_{mes}_{_rev()}",
+                            column_config={"Pagar": st.column_config.CheckboxColumn("Pagar", width="small"),
+                                           "Monto": st.column_config.NumberColumn("Monto", format="localized")})
+        elegidas = [r for r, v in zip(q.to_dict("records"), ed["Pagar"]) if bool(v)]
+        total = round(sum(float(r["importe"]) for r in elegidas), 2)
+        c1, c2 = st.columns(2)
+        with c1:
+            cuando = st.date_input("Fecha", value=date.today(), format="DD/MM/YYYY", key=f"pp2_pago_planes_f_{_rev()}")
+        with c2:
+            caja = st.segmented_control("Pagó la caja", CAJAS, default=fila["cubre"] or None,
+                                        key=f"pp2_pago_planes_caja_{_rev()}")
+        if st.button(f"Registrar pago de {len(elegidas)} cuota(s) · {pesos(total)}", type="primary",
+                     disabled=not elegidas, key=f"pp2_pago_planes_ok_{mes}", icon=":material/payments:",
+                     use_container_width=es_movil()):
+            try:
+                guardar_planes(ppv.pagar(planes_raw, elegidas, cuando))
+            except Exception as exc:
+                _error("No se pudieron marcar las cuotas en Planes de pagos.", exc)
+                return
+            nuevo = datos.copy()
+            i = nuevo.index[nuevo["id"] == fila["id"]][0]
+            if caja in CAJAS and not nuevo.at[i, "cubre"]:
+                nuevo.at[i, "cubre"] = caja
+            nota = f"{cuando:%d/%m/%Y}: pago {pesos(total)}" + (f" ({caja})" if caja in CAJAS else "")
+            previa = _texto(nuevo.at[i, "observaciones"])
+            nuevo.at[i, "observaciones"] = f"{previa} · {nota}" if previa else nota
+            _guardar(nuevo, f"{len(elegidas)} cuota(s) pagadas en Planes de pagos")
 
     st.markdown(_CSS, unsafe_allow_html=True)
 
@@ -1169,6 +1254,9 @@ def render_pagos_pendientes(
         fila_id = st.selectbox("Concepto", list(etiquetas), format_func=lambda i: etiquetas[i],
                                key=f"pp2_pago_concepto_{mes}")
         fila = pendientes[pendientes["id"] == fila_id].iloc[0]
+        if isinstance(fila.get("_planes"), list) and guardar_planes is not None:
+            _pagar_planes_vmr(fila, datos, planes_raw, mes)
+            return
         c1, c2 = st.columns(2)
         with c1:
             monto = st.number_input("Monto pagado", min_value=0.0, step=1000.0, format="%.2f",
@@ -1272,7 +1360,8 @@ def render_pagos_pendientes(
                     if _texto(f[col]) != _texto(o[col]):
                         nuevo.at[fid, col] = _texto(f[col])
                         fila_cambio = True
-                for col in ("importe", "pagado"):
+                for col in (() if es_renglon_planes_vmr(o) and planes_raw is not None
+                            else ("importe", "pagado")):  # el de planes VMR sale de Planes de pagos
                     if abs(float(numero(f[col]) or 0.0) - float(numero(o[col]) or 0.0)) > 0.004:
                         nuevo.at[fid, col] = float(numero(f[col]) or 0.0)
                         fila_cambio = True
