@@ -187,10 +187,11 @@ def _partes_efectivo(de: pd.DataFrame, moneda: str, cfg: Conjunto) -> pd.DataFra
     pendiente queda «en camino»; los cobros por Mercado Pago sin confirmar también."""
     mod = modulo_efectivo(cfg)
     x = de[~de["_historico"] & de["_activo"] & (de["moneda"] == moneda) & de["_fecha"].notna()]
-    if "_prof" in x.columns:  # la plata de los profesionales (y lo que se les entrega) no es de VMR
-        x = x[~x["_prof"].astype(bool)]
     imp = x["_importe"].astype(float)
-    ing = x["_ingreso"].astype(float)
+    # Rendición a los médicos: lo que se les entrega se descuenta de lo cobrado (la plata de ellos entra y sale y no
+    # aparece en VMR, aunque el cobro sea un ingreso común).
+    ent_med = imp.where(x["tipo"] == getattr(mod, "RENDICION_PROF", "\0"), 0.0)
+    ing = x["_ingreso"].astype(float) - ent_med
     mp_pend = imp.where((x["tipo"] == mod.INGRESO) & x["_mp"] & (x["mp_estado"] != mod.CONFIRMADA), 0.0)
     egr = imp.where(x["tipo"] == mod.EGRESO, 0.0)
     rend = imp.where(x["tipo"] == mod.RENDICION, 0.0)
@@ -500,11 +501,11 @@ def flujo(d: pd.DataFrame, m: pd.DataFrame, pases: set[str], cfg: Conjunto = VMR
     if de is not None and isinstance(de, pd.DataFrame) and not de.empty and "_historico" in de.columns:
         mod = modulo_efectivo(cfg)
         x = de[~de["_historico"] & de["_activo"] & (de["moneda"] == "ARS") & de["_fecha"].notna()]
-        if "_prof" in x.columns:  # lo de los profesionales no es de VMR
-            x = x[~x["_prof"].astype(bool)]
         for r in x.to_dict("records"):
             imp, med = float(r["_importe"]), bool(r["_medicacion"])
-            if r["tipo"] == mod.INGRESO and not r["_mp"] and imp > 0.004:
+            if r["tipo"] == getattr(mod, "RENDICION_PROF", "\0") and imp > 0.004:
+                cat, imp = "Efectivo", -imp  # rendición a los médicos: se descuenta de lo cobrado
+            elif r["tipo"] == mod.INGRESO and not r["_mp"] and imp > 0.004:
                 cat = "Efectivo medicación" if med else "Efectivo"
             elif r["tipo"] == mod.INGRESO and r["_mp"] and r["mp_estado"] != mod.CONFIRMADA and imp > 0.004:
                 cat = "Medicación (Mercado Pago)" if med else "Mercado Pago"  # confirmado ya está en la caja

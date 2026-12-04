@@ -12,9 +12,9 @@
   la rendición lleva dos importes (general → Caja VMR · Efectivo; medicación → Efectivo Medicación).
 - **Mercado Pago** (sólo VMR): con recibo, no es efectivo de la caja; queda pendiente hasta que Ramiro lo confirma
   y entra en Caja VMR → Mercado Pago (``[id]`` en observaciones).
-- **Profesionales** (sólo Caja Administración; Ramiro, 4/12/2026): lo que se cobra para un profesional (su plata, no
-  entra a Caja VMR) va como ingreso con recibo marcado «de» ese profesional, y sale con «Rendir a profesionales»
-  (quién entregó, quién recibió y constancia en PDF para firmar). No va en la rendición a Ramiro ni toca Honorarios.
+- **Rendición a los médicos** (sólo Caja Administración; Ramiro, 4/12/2026): el cobro es un ingreso común con su
+  recibo; lo que se le entrega al médico sale de la caja como rendición (quién entregó, quién recibió y constancia en
+  PDF para firmar). En Caja VMR se descuenta de lo cobrado: la plata de los médicos entra y sale y no aparece.
 - **Histórico** (Excel de ingresos de antes): cuenta para el análisis mes a mes, nunca para el saldo.
   Al importarlo, los recibos se renumeran por fecha.
 """
@@ -45,9 +45,9 @@ K = _CFG.get("clave", "ca")  # prefijo de las claves de pantalla
 
 INGRESO, EGRESO, RENDICION = "Ingreso", "Egreso", f"Rendición a {QUIEN}"
 CON_PROFESIONALES = not _CFG  # sólo Caja Administración
-RENDICION_PROF = "Rendición a profesional"
+RENDICION_PROF = "Rendición a profesional"  # así está guardado; en pantalla «Rendición a los médicos»
+SECCION_MEDICOS = "Rendición a los médicos"
 TIPOS = [INGRESO, EGRESO, RENDICION] + ([RENDICION_PROF] if CON_PROFESIONALES else [])
-PROFESIONALES = "Profesionales"
 TABLA_HONORARIOS = "honorarios_medicos"  # de ahí salen los nombres de los médicos
 MONEDAS = ["ARS", "USD"]
 PENDIENTE, CONFIRMADA = "Pendiente de confirmar", "Confirmada"
@@ -215,9 +215,7 @@ def preparar(raw: pd.DataFrame | None) -> pd.DataFrame:
     x["_ingreso_med"] = x["_ingreso"].where(x["_medicacion"], 0.0)
     x["_egreso_med"] = x["importe_medicacion"].map(numero).abs().astype(float).where(
         (x["tipo"] == RENDICION) & x["_activo"], 0.0).clip(upper=x["_egreso"])
-    x["_prof"] = (x["profesional"] != "").astype(bool)
-    x["_ingreso_prof"] = x["_ingreso"].where(x["_prof"], 0.0)
-    x["_egreso_prof"] = x["_egreso"].where(x["tipo"] == RENDICION_PROF, 0.0)
+    x["_egreso_prof"] = x["_egreso"].where(x["tipo"] == RENDICION_PROF, 0.0)  # entregas a los médicos
     x["_en_pesos"] = x["_importe"].where(x["moneda"] != "USD", x["_importe"] * x["_cotizacion"])
     x["_orden"] = range(len(x))
     return x
@@ -232,40 +230,19 @@ def caja_real(d: pd.DataFrame) -> pd.DataFrame:
 
 
 def saldo(d: pd.DataFrame, moneda: str = "ARS", hasta: pd.Timestamp | None = None, rubro: str | None = None) -> float:
-    """Efectivo en caja; ``rubro`` = MEDICACION (lo de medicación sin rendir), PROFESIONALES (lo cobrado para
-    profesionales y todavía no entregado) o GENERAL (el resto: lo que se rinde a Ramiro)."""
+    """Efectivo en caja; ``rubro`` = MEDICACION (lo de medicación sin rendir) o GENERAL (el resto: lo que se rinde a
+    Ramiro). Las entregas a los médicos salen de lo general, como cualquier salida."""
     r = caja_real(d)
     r = r[r["moneda"] == moneda]
     if hasta is not None:
         r = r[r["_fecha"] < hasta]
     total = float(r["_ingreso"].sum() - r["_egreso"].sum())
     med = float(r["_ingreso_med"].sum() - r["_egreso_med"].sum())
-    prof = float(r["_ingreso_prof"].sum() - r["_egreso_prof"].sum())
-    return round(med if rubro == MEDICACION else prof if rubro == PROFESIONALES
-                 else total - med - prof if rubro == GENERAL else total, 2)
-
-
-def a_rendir_profesionales(d: pd.DataFrame) -> pd.DataFrame:
-    """Por profesional y moneda: lo cobrado para él, lo entregado y lo que falta entregar."""
-    cols = ["profesional", "moneda", "cobrado", "entregado", "pendiente", "cobros", "ultima_entrega"]
-    r = caja_real(d)
-    r = r[r["_prof"]]
-    if r.empty:
-        return pd.DataFrame(columns=cols)
-    filas = []
-    for (p, m), g in r.groupby(["profesional", "moneda"]):
-        ent = g[g["tipo"] == RENDICION_PROF]
-        cob = float(g["_ingreso_prof"].sum())
-        entregado = float(g["_egreso_prof"].sum())
-        filas.append({"profesional": p, "moneda": m, "cobrado": cob, "entregado": entregado,
-                      "pendiente": round(cob - entregado, 2), "cobros": int((g["_ingreso_prof"] > 0).sum()),
-                      "ultima_entrega": ent["_fecha"].max() if len(ent) else pd.NaT})
-    return pd.DataFrame(filas, columns=cols).sort_values(["pendiente", "profesional"], ascending=[False, True]) \
-        .reset_index(drop=True)
+    return round(med if rubro == MEDICACION else total - med if rubro == GENERAL else total, 2)
 
 
 def nombres_profesionales(d: pd.DataFrame, honorarios: pd.DataFrame | None = None) -> list[str]:
-    """Los médicos de Honorarios médicos (de Prácticas VMR) y los profesionales ya usados en la caja, sin repetir."""
+    """Los médicos de Honorarios médicos (de Prácticas VMR) y los ya usados en las rendiciones, sin repetir."""
     nombres: dict[str, str] = {}
     try:
         from vitae.modulos import honorarios as hon
@@ -278,7 +255,7 @@ def nombres_profesionales(d: pd.DataFrame, honorarios: pd.DataFrame | None = Non
         clave_de = hon.medico_clave
     except Exception:
         clave_de = _norm
-    for p in d.loc[d["profesional"] != "", "profesional"] if not d.empty else []:
+    for p in d.loc[(d["tipo"] == RENDICION_PROF) & (d["profesional"] != ""), "profesional"] if not d.empty else []:
         nombres.setdefault(clave_de(p), p)
     return sorted(set(nombres.values()))
 
@@ -377,8 +354,6 @@ def validar(tipo: str, f: Any, importe: Any, moneda: str, cotizacion: Any, conce
         return "Mercado Pago es en pesos."
     if tipo == RENDICION_PROF and not _txt(profesional):
         return "Elegí el profesional."
-    if tipo == INGRESO and _txt(profesional) and medio == MERCADO_PAGO:
-        return "Lo de un profesional se cobra en efectivo (Mercado Pago no queda en la caja)."
     return ""
 
 
@@ -400,9 +375,7 @@ def alta(raw: pd.DataFrame | None, hist: pd.DataFrame | None, *, usuario: str, t
         return None, None, "", "Elegí el tipo de salida."
     if salida and not _txt(concepto) and _txt(cirugia) and cirugia != SIN_CIRUGIA:
         concepto = _txt(cirugia)  # sin concepto escrito, el detalle es la cirugía (nunca el tipo de salida)
-    prof = _txt(profesional).upper() if CON_PROFESIONALES and tipo in (INGRESO, RENDICION_PROF) else ""
-    if prof and tipo == INGRESO and rubro == MEDICACION:
-        return None, None, "", "Un cobro de un profesional no es medicación."
+    prof = _txt(profesional).upper() if CON_PROFESIONALES and tipo == RENDICION_PROF else ""
     err = validar(tipo, fecha_, importe, moneda, cotizacion, concepto, paciente, medio=medio,
                   pagado_a=pagado_a if salida else "", tipo_salida=tipo_salida if salida else "",
                   cirugia=cirugia if salida else "", profesional=prof)
@@ -528,8 +501,6 @@ def editar(raw: pd.DataFrame | None, hist: pd.DataFrame | None, id_: str, cambio
                   fila["paciente"], _si(fila["historico"]), medio=fila.get("medio") or EFECTIVO,
                   pagado_a=fila.get("pagado_a", ""), tipo_salida=fila.get("tipo_salida", ""),
                   cirugia=fila.get("cirugia", ""), profesional=fila.get("profesional", ""))
-    if not err and fila.get("profesional") and fila.get("rubro") == MEDICACION:
-        err = "Un cobro de un profesional no es medicación."
     if not err and numero(fila.get("importe_medicacion")) > numero(fila["importe"]) + 0.004:
         err = "Lo de medicación no puede ser más que el total."
     if err:
@@ -1066,7 +1037,7 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
         st.success(aviso)
     raw = leer(TABLA)
     d = preparar(raw)
-    secciones = (["Caja", "Cargar", f"Rendir a {QUIEN}"] + (["Rendir a profesionales"] if CON_PROFESIONALES else [])
+    secciones = (["Caja", "Cargar", f"Rendir a {QUIEN}"] + ([SECCION_MEDICOS] if CON_PROFESIONALES else [])
                  + ([MERCADO_PAGO] if CON_MEDICACION else [])
                  + (["Análisis", "Historial", "Importar"] if es_ramiro else []))
     pend = rendiciones_pendientes(d)
@@ -1074,9 +1045,7 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
     def _detalle(m: str) -> str:
         if not CON_MEDICACION:
             return "sin el histórico" if m == "ARS" else ""
-        prof = saldo(d, m, rubro=PROFESIONALES) if CON_PROFESIONALES else 0.0
-        return (f"general {dinero(saldo(d, m, rubro=GENERAL), m)} · medicación {dinero(saldo(d, m, rubro=MEDICACION), m)}"
-                + (f" · profesionales {dinero(prof, m)}" if abs(prof) > 0.004 else ""))
+        return f"general {dinero(saldo(d, m, rubro=GENERAL), m)} · medicación {dinero(saldo(d, m, rubro=MEDICACION), m)}"
 
     kp = [("Efectivo en caja · pesos", dinero(saldo(d, "ARS")), _detalle("ARS"))]
     if (caja_real(d)["moneda"] == "USD").any():
@@ -1098,7 +1067,7 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
         _render_cargar(st, d, ctx)
     elif seccion == f"Rendir a {QUIEN}":
         _render_rendir(st, d, ctx)
-    elif seccion == "Rendir a profesionales":
+    elif seccion == SECCION_MEDICOS:
         _render_rendir_prof(st, d, ctx)
     elif seccion == MERCADO_PAGO:
         _render_mp(st, d, ctx)
@@ -1171,8 +1140,8 @@ def _render_caja(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
                            else f'<span class="ca-tag ca-pend">pendiente</span>')
                 if f["tipo"] == INGRESO and f["_medicacion"]:
                     tag = '<span class="ca-tag ca-med">medicación</span>'
-                if f["tipo"] == INGRESO and f["_prof"]:
-                    tag = f'<span class="ca-tag ca-prof">de {_e(f["profesional"])}</span>'
+                if f["tipo"] == RENDICION_PROF:
+                    tag = '<span class="ca-tag ca-prof">rendición a médicos</span>'
                 if f["tipo"] == RENDICION and f["_egreso_med"] > 0:
                     tag += f'<span class="ca-tag ca-med">medicación {din(f["_egreso_med"])}</span>'
                 if not activo:
@@ -1281,12 +1250,6 @@ def _dialogo_editar(st: Any, f: pd.Series, ctx: dict[str, Any]) -> None:
         obs = st.text_input("Observaciones", value=f["observaciones"], key=f"{k}_o")
         if CON_MEDICACION and f["tipo"] == INGRESO:
             extra["rubro"] = MEDICACION if st.checkbox(MEDICACION, value=bool(f["_medicacion"]), key=f"{k}_med") else ""
-        if CON_PROFESIONALES and f["tipo"] == INGRESO:
-            ops = list(dict.fromkeys(([f["profesional"]] if f["profesional"] else [])
-                                     + _nombres_prof(preparar(ctx["leer"](TABLA)), ctx)))
-            extra["profesional"] = st.selectbox("De un profesional", ops, key=f"{k}_prof", placeholder="No",
-                                                index=ops.index(f["profesional"]) if f["profesional"] in ops else None,
-                                                accept_new_options=True) or ""
         if f["tipo"] == RENDICION_PROF:
             extra["recibio"] = st.text_input("Recibió", value=f["recibio"], key=f"{k}_rec")
         if CON_MEDICACION and f["tipo"] == RENDICION:
@@ -1344,20 +1307,17 @@ def _render_cargar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
         con = c6.text_input("Concepto", key=f"{K}_n_con", placeholder="Práctica o motivo")
         cot = c7.number_input("Cotización del día (si es en dólares)", min_value=0.0, step=10.0, format="%.2f",
                               key=f"{K}_n_cot")
-        medio, rubro, prof = EFECTIVO, "", ""
+        medio, rubro = EFECTIVO, ""
         if CON_MEDICACION:
             c8, c9 = st.columns([1.6, 1])
             medio = c8.radio("Cobro", MEDIOS, horizontal=True, key=f"{K}_n_medio")
             rubro = MEDICACION if c9.checkbox(MEDICACION, key=f"{K}_n_med") else ""
-        if CON_PROFESIONALES:
-            prof = st.selectbox("De un profesional", _nombres_prof(d, ctx), index=None, key=f"{K}_n_prof",
-                                placeholder="No: es de Vitae", accept_new_options=True) or ""
         obs = st.text_input("Observaciones (opcional)", key=f"{K}_n_obs")
         enviar = st.form_submit_button("Guardar", type="primary", use_container_width=True)
     if enviar:
         x, h, id_, err = alta(ctx["leer"](TABLA), ctx["leer"](TABLA_HISTORIAL), usuario=ctx["usuario"], tipo=tipo,
                               fecha_=fe, importe=imp, moneda=mon, cotizacion=cot, paciente=pac, dni=dni, concepto=con,
-                              observaciones=obs, rubro=rubro, medio=medio, profesional=prof)
+                              observaciones=obs, rubro=rubro, medio=medio)
         if err:
             st.error(err)
             return
@@ -1415,41 +1375,27 @@ def datos_constancia(f: pd.Series | dict[str, Any]) -> dict[str, Any]:
     """Constancia de entrega de dinero a un profesional (con el formato del recibo, para firmar)."""
     return {"empresa": EMPRESA, "numero": nro(f.get("numero_constancia")),
             "fecha": fecha(f.get("fecha")).date() if pd.notna(fecha(f.get("fecha"))) else date.today(),
-            "titulo": "CONSTANCIA DE ENTREGA", "etiqueta_de": "Entregamos a",
+            "titulo": "RENDICIÓN A MÉDICO", "etiqueta_de": "Entregamos a",
             "recibimos_de": _txt(f.get("profesional")), "concepto": _txt(f.get("concepto")),
             "importe": numero(f.get("importe")), "moneda": _txt(f.get("moneda")) or "ARS", "forma_pago": EFECTIVO,
             "renglones_extra": [("Recibió", _txt(f.get("recibio"))), ("Entregó", _txt(f.get("creado_por")))],
             "observaciones": _txt(f.get("observaciones")), "firma": "Firma y aclaración de quien recibe",
-            "pie": "Constancia de entrega de dinero cobrado para el profesional en Caja Administración."}
+            "pie": "Constancia de rendición de dinero al médico desde Caja Administración."}
 
 
 def _render_rendir_prof(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
-    """Lo cobrado para cada profesional: cuánto falta entregarle, registrar la entrega y su constancia."""
-    pend = a_rendir_profesionales(d)
-    abiertos = pend[pend["pendiente"].abs() > 0.004]
-    if len(abiertos):
-        st.dataframe(pd.DataFrame({
-            "Profesional": abiertos["profesional"], "Moneda": abiertos["moneda"].map({"ARS": "Pesos", "USD": "Dólares"}),
-            "Cobrado": abiertos["cobrado"], "Entregado": abiertos["entregado"], "Falta entregar": abiertos["pendiente"],
-            "Cobros": abiertos["cobros"]}), hide_index=True, use_container_width=True,
-            column_config={c: st.column_config.NumberColumn(c, format="localized")
-                           for c in ("Cobrado", "Entregado", "Falta entregar")})
-    else:
-        st.success("No hay plata de profesionales para entregar.")
+    """Rendición a los médicos: lo que se le entrega a cada médico sale de la caja, con su constancia."""
     v = st.session_state.get(f"{K}_rp_v", 0)
-    nombres = list(dict.fromkeys(list(abiertos["profesional"]) + _nombres_prof(d, ctx)))
     c1, c2 = st.columns([1.6, 1])
-    prof = c1.selectbox("Profesional", nombres, index=0 if len(abiertos) else None, key=f"{K}_rp_prof_{v}",
-                        placeholder="Elegí el profesional", accept_new_options=True) or ""
+    prof = c1.selectbox("Médico", _nombres_prof(d, ctx), index=None, key=f"{K}_rp_prof_{v}",
+                        placeholder="Elegí el médico", accept_new_options=True) or ""
     mon = c2.selectbox("Moneda", MONEDAS, key=f"{K}_rp_mon_{v}", format_func=lambda m: "Pesos" if m == "ARS" else "Dólares")
-    falta = float(pend.loc[(pend["profesional"] == _txt(prof).upper()) & (pend["moneda"] == mon), "pendiente"].sum())
     c3, c4 = st.columns(2)
     fe = c3.date_input("Fecha", value=ctx["hoy"], format="DD/MM/YYYY", key=f"{K}_rp_fecha_{v}")
-    imp = c4.number_input("Importe que se entrega", min_value=0.0, step=1000.0, format="%.2f",
-                          value=max(falta, 0.0), key=f"{K}_rp_imp_{prof}_{mon}_{v}")
+    imp = c4.number_input("Importe que se entrega", min_value=0.0, step=1000.0, format="%.2f", key=f"{K}_rp_imp_{v}")
     rec = st.text_input("Recibió", value=_txt(prof).upper(), key=f"{K}_rp_rec_{prof}_{v}")
     obs = st.text_input("Observaciones (opcional)", key=f"{K}_rp_obs_{v}")
-    if st.button("Registrar entrega", type="primary", use_container_width=True, key=f"{K}_rp_ok_{v}",
+    if st.button("Registrar rendición", type="primary", use_container_width=True, key=f"{K}_rp_ok_{v}",
                  icon=":material/payments:"):
         x, h, _, err = alta(ctx["leer"](TABLA), ctx["leer"](TABLA_HISTORIAL), usuario=ctx["usuario"],
                             tipo=RENDICION_PROF, fecha_=fe, importe=imp, moneda=mon, observaciones=obs,
@@ -1457,14 +1403,13 @@ def _render_rendir_prof(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
         if err:
             st.error(err)
             return
-        mas = (" Es más de lo cobrado para ese profesional." if numero(imp) > falta + 0.004 else "")
         st.session_state[f"{K}_rp_v"] = v + 1
         _guardar_todo(st, ctx, [(TABLA, x), (TABLA_HISTORIAL, h)],
-                      f"Entrega registrada: {dinero(numero(imp), mon)} a {_txt(prof).upper()}.{mas}")
+                      f"Rendición registrada: {dinero(numero(imp), mon)} a {_txt(prof).upper()}. La constancia está abajo.")
     r = d[(d["tipo"] == RENDICION_PROF) & d["_activo"]].sort_values(["_fecha", "creado_el"], ascending=False)
     if r.empty:
         return
-    st.markdown("##### Entregas")
+    st.markdown("##### Rendiciones a los médicos")
     abrir = None
     for j, (i, f) in enumerate(r.head(40).iterrows()):
         c1, c2 = st.columns([3, 1], vertical_alignment="center")
