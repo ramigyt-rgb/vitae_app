@@ -312,7 +312,10 @@ def para_guardar(d: pd.DataFrame) -> pd.DataFrame:
     out["saldo"] = (out["importe"] - out["pagado"]).clip(lower=0).round(2)
     out["estado"] = [estado_de(i, p, c) for i, p, c in zip(out["importe"], out["pagado"], out["categoria"])]
     out["cubre"] = out["cubre"].map(normalizar_caja)
-    out["empresa"] = [c if c in {"VM", "VMR"} else (_texto(e) or "VITAE") for c, e in zip(out["cubre"], out["empresa"])]
+    # Sin caja: la empresa vieja (VM / VMR) no queda, porque al leer se usa para completar la caja y el «Sin asignar»
+    # volvía a la caja anterior.
+    out["empresa"] = [c if c in {"VM", "VMR"} else ("VITAE" if _texto(e).upper() in {"VM", "VMR"} else (_texto(e) or "VITAE"))
+                      for c, e in zip(out["cubre"], out["empresa"])]
     out["fecha"] = [(_texto(f) or (f"{m}-01" if re.fullmatch(r"\d{4}-\d{2}", str(m)) else "")) for f, m in zip(out["fecha"], out["mes"])]
     out["mes"] = out["mes"].replace("Sin mes", "")
     out["orden"] = pd.to_numeric(out["orden"], errors="coerce").fillna(0).astype(int)
@@ -448,6 +451,8 @@ def crear_mes(d: pd.DataFrame, origen: str, destino: str, *, pasar_saldos: bool 
         fila["fecha"] = f"{destino}-01"
         if not copiar_cajas:
             fila["cubre"] = ""
+            if _texto(fila.get("empresa")).upper() in {"VM", "VMR"}:
+                fila["empresa"] = "VITAE"
         nuevas.append(fila)
     nuevo = pd.DataFrame(nuevas, columns=d.columns if not d.empty else COLUMNAS)
     if nuevo.empty:
@@ -785,6 +790,8 @@ _CSS = """
 .pp2-saldo.na{color:#B9AEB4;font-weight:400}
 .pp2-meta{display:none}
 .pp2-det{grid-column:1 / -1;margin:.15rem 0 .1rem;padding:.3rem .6rem;border-left:3px solid #E6D3DD;background:#FBF8FA;border-radius:6px}
+.pp2-det summary{cursor:pointer;font-size:.78rem;font-weight:600;color:#8C2853;padding:.05rem 0;list-style-position:inside}
+.pp2-det[open] summary{margin-bottom:.2rem}
 .pp2-det-l{display:grid;grid-template-columns:minmax(0,1fr) 132px 86px;gap:.5rem;font-size:.8rem;color:#5D5258;padding:.12rem 0}
 .pp2-det-l span:first-child{min-width:0;overflow-wrap:anywhere}
 .pp2-det-e{text-align:right;font-weight:600;color:#9A6A1F}
@@ -883,7 +890,9 @@ def _detalle_planes_html(cuotas: Any) -> str:
         lineas.append(f'<div class="pp2-det-l"><span>{e(plan)} — {e(per)}</span>'
                       f'<span class="pp2-num">{pesos(q["importe"])}</span>'
                       f'<span class="pp2-det-e {clase}">{e(q["estado"])}</span></div>')
-    return f'<div class="pp2-det">{"".join(lineas)}</div>'
+    pend = sum(1 for q in cuotas if q["estado"] != "Pagada")
+    resumen = f"Detalle de Planes de pagos · {len(cuotas)} cuota(s)" + (f" · {pend} sin pagar" if pend else "")
+    return f'<details class="pp2-det"><summary>{e(resumen)}</summary>{"".join(lineas)}</details>'
 
 
 def planilla_html(df_mes: pd.DataFrame) -> str:
@@ -1367,6 +1376,8 @@ def render_pagos_pendientes(
                         fila_cambio = True
                 if _texto(f["cubre"]) != _texto(o["cubre"]):
                     nuevo.at[fid, "cubre"] = "" if f["cubre"] == SIN_ASIGNAR else normalizar_caja(f["cubre"])
+                    if not nuevo.at[fid, "cubre"] and _texto(nuevo.at[fid, "empresa"]).upper() in {"VM", "VMR"}:
+                        nuevo.at[fid, "empresa"] = "VITAE"  # si no, al releer vuelve a la caja de la empresa
                     fila_cambio = True
                 cambios += int(fila_cambio)
             borrar = [b for b in borrar if b in nuevo.index]
