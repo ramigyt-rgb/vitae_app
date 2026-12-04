@@ -426,6 +426,38 @@ def estado_por_color(rgb: str) -> str:
     return ""
 
 
+_MES_CORTO = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+
+
+def como_se_ve(v: Any, formato: Any) -> Any:
+    """Una fecha cuyo formato muestra mes y día pero no el año («mmm-dd») se ve como «ago-26»: en la planilla
+    eso es agosto 2026, aunque la celda guarde el 26/08/2025 (Ramiro, 4/12/2026: al tipear «ago-26» la hoja lo
+    tomó como 26 de agosto del año en curso). Se devuelve el texto que se ve; el resto queda igual."""
+    if not isinstance(v, (datetime, date)) or pd.isna(v):
+        return v
+    f = re.sub(r'\[[^\]]*\]|"[^"]*"|\\.', "", str(formato or "")).lower()
+    if "y" in f or "a" in f.replace("am/pm", "") or "d" not in f or "m" not in f:
+        return v
+    if f.find("m") > f.find("d"):  # «dd-mmm» (26-ago): no es este caso
+        return v
+    return f"{_MES_CORTO[v.month - 1]}-{v.day:02d}"
+
+
+def _meses_fila(fila: list[Any]) -> dict[int, str]:
+    """Meses de una fila de encabezado. Si las fechas no quedan en orden y tomando el día como año sí (fechas
+    «mmm-dd» de un Excel que no trae el formato), se toman así."""
+    normal = {j: mes_de(v) for j, v in enumerate(fila) if mes_de(v)}
+    if len(normal) < 3:
+        return normal
+    orden = [normal[j] for j in sorted(normal)]
+    if all(a < b for a, b in zip(orden, orden[1:])):
+        return normal
+    alt = {j: (f"{2000 + v.day:04d}-{v.month:02d}" if isinstance(v, (datetime, date)) else normal[j])
+           for j, v in enumerate(fila) if j in normal}
+    orden_alt = [alt[j] for j in sorted(alt)]
+    return alt if all(a < b for a, b in zip(orden_alt, orden_alt[1:])) else normal
+
+
 def leer_excel(contenido: bytes, hoja: str | None = None) -> tuple[dict[str, Any], list[str]]:
     """Matriz de valores, colores, filas y columnas ocultas (celdas combinadas ya completadas)."""
     from openpyxl import load_workbook
@@ -438,7 +470,8 @@ def leer_excel(contenido: bytes, hoja: str | None = None) -> tuple[dict[str, Any
     hojas = [w.title for w in wb.worksheets if getattr(w, "sheet_state", "visible") == "visible"]
     ws = wb[hoja] if hoja in wb.sheetnames else wb[hojas[0]]
     alto, ancho = min(ws.max_row or 0, 2000), min(ws.max_column or 0, 200)
-    valores = [[libro.valor(ws.title, r, c) for c in range(1, ancho + 1)] for r in range(1, alto + 1)]
+    valores = [[como_se_ve(libro.valor(ws.title, r, c), ws.cell(r, c).number_format) for c in range(1, ancho + 1)]
+               for r in range(1, alto + 1)]
     colores = [[_color(ws.cell(r, c)) for c in range(1, ancho + 1)] for r in range(1, alto + 1)]
     for rango in ws.merged_cells.ranges:
         v = valores[rango.min_row - 1][rango.min_col - 1] if rango.min_row <= alto and rango.min_col <= ancho else None
@@ -469,7 +502,7 @@ def leer_planilla(m: dict[str, Any], *, incluir_filas_ocultas: bool = True, incl
     alto = len(valores)
 
     def es_encabezado(fila: list[Any]) -> dict[int, str]:
-        meses_f = {j: mes_de(v) for j, v in enumerate(fila) if mes_de(v)}
+        meses_f = _meses_fila(fila)
         return meses_f if len(meses_f) >= 3 else {}
 
     while r < alto:
