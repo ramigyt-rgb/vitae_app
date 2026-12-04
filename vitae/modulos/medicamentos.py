@@ -738,13 +738,16 @@ def cobro_en_caja_vmr(caja_vmr: pd.DataFrame | None, entrega_id: str) -> int | N
     return None
 
 
-def prestamos(d: pd.DataFrame, hoy: date | None = None) -> pd.DataFrame:
-    """Préstamos con lo prestado, lo devuelto, lo que falta y si ya pasó la fecha."""
+def prestamos(d: pd.DataFrame, hoy: date | None = None, cat: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Préstamos con lo prestado, lo devuelto, lo que falta y si ya pasó la fecha. Valor (Ramiro, 4/12/2026): al
+    precio de venta de hoy (``cat``); si el medicamento no tiene precio, al del día del préstamo."""
     hoy_ts = pd.Timestamp(hoy or date.today())
     p = d[(d["tipo"] == PRESTAMO) & d["_activo"]]
     if p.empty:
         return pd.DataFrame(columns=["entrega_id", "remito", "Fecha", "Paciente", "med_id", "Medicamento", "Prestado",
-                                     "Devuelto", "Falta", "Devolver antes", "Días de atraso", "Abierto"])
+                                     "Devuelto", "Falta", "Devolver antes", "Días de atraso", "Abierto", "Precio",
+                                     "Valor prestado", "Valor que falta"])
+    venta = {} if cat is None else dict(zip(normalizar_catalogo(cat)["id"], normalizar_catalogo(cat)["precio_venta"].map(numero)))
     dv = d[(d["tipo"] == DEVOLUCION) & d["_activo"]]
     filas = []
     for (eid, mid), g in p.groupby(["entrega_id", "med_id"]):
@@ -753,10 +756,12 @@ def prestamos(d: pd.DataFrame, hoy: date | None = None) -> pd.DataFrame:
         falta = max(prest - dev, 0.0)
         limite = pd.to_datetime(g["devolver_antes"].iloc[0], errors="coerce")
         atraso = int((hoy_ts - limite).days) if pd.notna(limite) and falta > 0 and hoy_ts > limite else 0
+        precio = float(venta.get(mid) or 0.0) or float(g["precio_unitario"].map(numero).max() or 0.0)
         filas.append({"entrega_id": eid, "remito": g["remito"].iloc[0], "Fecha": g["_fecha"].iloc[0],
                       "Paciente": g["paciente"].iloc[0], "med_id": mid, "Medicamento": g["medicamento"].iloc[0],
                       "Prestado": prest, "Devuelto": dev, "Falta": falta, "Devolver antes": limite,
-                      "Días de atraso": atraso, "Abierto": falta > 0})
+                      "Días de atraso": atraso, "Abierto": falta > 0, "Precio": precio,
+                      "Valor prestado": round(prest * precio, 2), "Valor que falta": round(falta * precio, 2)})
     return pd.DataFrame(filas).sort_values(["Abierto", "Días de atraso", "Fecha"], ascending=[False, False, True]).reset_index(drop=True)
 
 
