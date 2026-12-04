@@ -920,14 +920,14 @@ def registrar_pago(raw: pd.DataFrame | None, mov: pd.DataFrame | None, caja: pd.
     if forma not in FORMAS:
         out["error"] = "Elegí cómo se pagó."
         return out
-    if numero(meses) <= 0:
+    if numero(meses) <= 0 and not anterior:  # un pago anterior «a cuenta» puede no cubrir meses todavía
         out["error"] = "Poné cuántos meses cubre."
         return out
     imp = abs(numero(importe))
     if forma in ("Efectivo", "Mercado Pago", "Transferencia") and imp <= 0 and not anterior:
         out["error"] = "Poné el importe."
         return out
-    if moneda == "USD" and imp > 0 and numero(cotizacion) <= 0:
+    if moneda == "USD" and imp > 0 and numero(cotizacion) <= 0 and not anterior:
         out["error"] = "En dólares, poné la cotización del día."
         return out
     if pd.isna(fecha(fecha_)):
@@ -936,12 +936,14 @@ def registrar_pago(raw: pd.DataFrame | None, mov: pd.DataFrame | None, caja: pd.
     desde = f["_hasta"] if pd.notna(f["_hasta"]) else f["_fecha_crio"]
     if pd.isna(desde):
         desde = fecha(fecha_)
-    hasta = _mas_meses(desde, float(numero(meses)))
+    cubre = numero(meses) > 0
+    hasta = _mas_meses(desde, float(numero(meses))) if cubre else desde
     tipo = COBERTURA if forma == "Obra social" else PAGO
     fila_mov = _mov(id_, tipo, usuario, fecha=fecha_, forma=forma, meses=f"{numero(meses):g}",
                     importe=f"{imp:.2f}" if imp else "", moneda=moneda,
                     cotizacion=f"{numero(cotizacion):.2f}" if moneda == "USD" and numero(cotizacion) > 0 else "",
-                    desde=desde.strftime("%Y-%m-%d"), hasta=hasta.strftime("%Y-%m-%d"), detalle=detalle,
+                    desde=desde.strftime("%Y-%m-%d") if cubre else "", hasta=hasta.strftime("%Y-%m-%d") if cubre else "",
+                    detalle=detalle,
                     anterior="Sí" if anterior else "")
     repetido = pago_repetido(mov, caja, id_, fecha_=fecha_, forma=forma, importe=imp, moneda=moneda)
     if repetido:
@@ -3031,7 +3033,78 @@ def _valor(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
                 _guardar(st, ctx, [(TABLA_TARIFAS, x)], f"Valor actualizado: {dinero(v)} por año.")
 
 
+def _importar_pagos(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
+    """Archivo de pagos recientes de crio (Ramiro, 4/12/2026): cada pago con su crio, nuevo / ya estaba / revisar;
+    se corrige en la lista y se cargan los elegidos sin duplicar nada."""
+    import hashlib
+
+    from vitae.modulos import caja_administracion as ca
+    from vitae.modulos import crio_pagos_archivo as cpa
+
+    arch = st.file_uploader("Archivo de pagos de crio", type=["xlsx", "xlsm"], key="cr_imp_pag")
+    if arch is None:
+        return
+    try:
+        filas = cpa.leer(arch.name, arch.getvalue())
+    except Exception as exc:
+        st.error(f"No pude leer el archivo ({type(exc).__name__}).")
+        return
+    if filas.empty:
+        st.warning("No encontré una hoja con FECHA y PACIENTE.")
+        return
+    leer = ctx["leer"]
+    raw = leer(TABLA)
+    vals = sorted(set(normalizar_tarifas(leer(TABLA_TARIFAS))["valor_anual"].map(numero)) | {ctx["tarifa"]})
+    a = cpa.analizar(filas, raw, ctx["raw_mov"], leer(ca.TABLA), ctx["hoy"],
+                     tarifas=[v * k for v in vals if v > 0 for k in (1.0, 1.21)])  # sin y con IVA
+    opciones, et = cpa.opciones_crio(preparar(raw, ctx["raw_mov"], ctx["hoy"]))
+    orden = {cpa.REVISAR: 0, cpa.NUEVO: 1, cpa.YA: 2}
+    a = a.assign(_o=a["estado"].map(orden)).sort_values(["_o", "fecha"], kind="mergesort").drop(columns="_o")
+    a = a.reset_index(drop=True)
+    _kpis(st, [("Nuevos", str(int((a["estado"] == cpa.NUEVO).sum())), "listos para cargar", "ok"),
+               ("Para revisar", str(int((a["estado"] == cpa.REVISAR).sum())), "elegí la crio o corregí", "amb"),
+               ("Ya estaban", str(int((a["estado"] == cpa.YA).sum())), "no se cargan otra vez", ""),
+               ("En el archivo", str(len(a)), f"{fmt_fecha(a['fecha'].min())} a {fmt_fecha(a['fecha'].max())}", "")])
+    vista = pd.DataFrame({
+        "Cargar": a["cargar"].astype(bool), "Estado": a["estado"], "Fecha": a["fecha"].dt.date,
+        "Paciente (archivo)": a["paciente_archivo"], "Qué es": a["que_es"], "Crio": a["crio"],
+        "Meses": a["meses"].astype(int), "Forma": a["forma"], "Importe": a["importe"].astype(float),
+        "Moneda": a["moneda"], "Motivo": a["motivo"], "Detalle": a["detalle"]})
+    cc = st.column_config
+    k = hashlib.sha1(arch.getvalue()).hexdigest()[:10]
+    ed = st.data_editor(
+        vista, hide_index=True, use_container_width=True, num_rows="fixed", key=f"cr_imp_pag_ed_{k}", height=520,
+        disabled=["Estado", "Paciente (archivo)", "Motivo", "Detalle"],
+        column_config={"Cargar": cc.CheckboxColumn("Cargar"), "Fecha": cc.DateColumn("Fecha", format="DD/MM/YYYY"),
+                       "Qué es": cc.SelectboxColumn("Qué es", options=cpa.QUE_ES, required=True),
+                       "Crio": cc.SelectboxColumn("Crio", options=opciones, width="large"),
+                       "Meses": cc.NumberColumn("Meses que cubre", min_value=0, max_value=120, step=1),
+                       "Forma": cc.SelectboxColumn("Forma", options=FORMAS, required=True),
+                       "Importe": cc.NumberColumn("Importe", min_value=0.0, format="localized"),
+                       "Moneda": cc.SelectboxColumn("Moneda", options=MONEDAS, required=True),
+                       "Detalle": cc.TextColumn("Del archivo", width="large")})
+    elegidos = a.assign(fecha=pd.to_datetime(ed["Fecha"]), que_es=list(ed["Qué es"]), crio=list(ed["Crio"]),
+                        meses=list(ed["Meses"]), forma=list(ed["Forma"]), importe=list(ed["Importe"]),
+                        moneda=list(ed["Moneda"]))[list(ed["Cargar"])]
+    if st.button(f"Cargar {len(elegidos)} pago(s)", type="primary", key=f"cr_imp_pag_ok_{k}", disabled=elegidos.empty,
+                 icon=":material/upload:"):
+        res = cpa.cargar(raw, ctx["raw_mov"], elegidos, usuario=ctx["usuario"], opciones=et, hoy=ctx["hoy"])
+        if not res["pagos"] and res["errores"]:
+            for e in res["errores"]:
+                st.error(e)
+            return
+        aviso = f"{res['pagos']} pago(s) cargados" + (f" y {res['crios']} crio(s) nuevas" if res["crios"] else "") + "."
+        if res["errores"]:
+            aviso += " No se cargaron: " + " · ".join(res["errores"])
+        _guardar(st, ctx, ([(TABLA, res["raw"])] if res["crios"] else []) + [(TABLA_MOV, res["mov"])], aviso)
+
+
 def _importar(st: Any, d: pd.DataFrame, ctx: dict[str, Any]) -> None:
+    que = st.segmented_control("Qué importar", ["Planilla de crio", "Pagos recientes"], default="Planilla de crio",
+                               key="cr_imp_que", label_visibility="collapsed") or "Planilla de crio"
+    if que == "Pagos recientes":
+        _importar_pagos(st, d, ctx)
+        return
     arch = st.file_uploader("Planilla de criopreservación", type=["xlsx", "xlsm"], key="cr_imp_arch")
     if arch is None:
         return
