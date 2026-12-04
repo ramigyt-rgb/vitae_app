@@ -330,7 +330,7 @@ def _historial_entregas(st: Any, ctx: dict[str, Any], d: pd.DataFrame, mov: pd.D
 
 
 def _prestamos(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame, mov: pd.DataFrame) -> None:
-    pr = md.prestamos(d, ctx["hoy"])
+    pr = md.prestamos(d, ctx["hoy"], cat)
     abiertos = pr[pr["Abierto"]] if len(pr) else pr
     if abiertos.empty:
         st.success("No hay préstamos pendientes de devolución.")
@@ -338,17 +338,25 @@ def _prestamos(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame,
         atr = abiertos[abiertos["Días de atraso"] > 0]
         if len(atr):
             st.error(f"{len(atr)} préstamo(s) sin devolver con la fecha vencida.", icon=":material/assignment_late:")
+        val = float(abiertos["Valor que falta"].sum())
+        _kpis(st, [("Valor prestado sin devolver", md.pesos(val, 0), f"{abiertos['Paciente'].nunique()} paciente(s)")])
+        cols_val = ["Precio unitario", "Valor que falta"]
         st.dataframe(pd.DataFrame({
             "Paciente": abiertos["Paciente"], "Medicamento": abiertos["Medicamento"], "Prestado": abiertos["Prestado"],
-            "Devuelto": abiertos["Devuelto"], "Falta": abiertos["Falta"], "Fecha": abiertos["Fecha"].dt.strftime("%d/%m/%Y"),
+            "Devuelto": abiertos["Devuelto"], "Falta": abiertos["Falta"],
+            "Precio unitario": abiertos["Precio"].where(abiertos["Precio"] > 0),
+            "Valor que falta": abiertos["Valor que falta"].where(abiertos["Precio"] > 0),
+            "Fecha": abiertos["Fecha"].dt.strftime("%d/%m/%Y"),
             "Devolver antes": abiertos["Devolver antes"].dt.strftime("%d/%m/%Y"),
             "Atraso": abiertos["Días de atraso"].map(lambda n: f"🔴 {n} días" if n else "")}),
-            hide_index=True, use_container_width=True)
+            hide_index=True, use_container_width=True, column_config=_num_cfg(st, cols_val))
         st.markdown("**Registrar devolución**")
         claves = [f"{r.entrega_id}|{r.med_id}" for r in abiertos.itertuples()]
         idx = {f"{r.entrega_id}|{r.med_id}": r for r in abiertos.itertuples()}
+        valor = {f"{e}|{m}": v for e, m, v in zip(abiertos["entrega_id"], abiertos["med_id"], abiertos["Valor que falta"])}
         k = st.selectbox("Préstamo", claves, key=f"{K}_pr_sel",
-                         format_func=lambda c: f"{idx[c].Paciente} · {idx[c].Medicamento} · falta {idx[c].Falta:g}")
+                         format_func=lambda c: f"{idx[c].Paciente} · {idx[c].Medicamento} · falta {idx[c].Falta:g}"
+                         + (f" · {md.pesos(valor[c], 0)}" if valor[c] else ""))
         r = idx[k]
         c1, c2, c3, c4 = st.columns(4)
         q = c1.number_input("Cantidad", min_value=1.0, max_value=float(r.Falta), value=float(r.Falta), step=1.0,
@@ -367,7 +375,9 @@ def _prestamos(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame,
     if len(cerrados):
         with st.expander(f"Préstamos devueltos ({len(cerrados)})"):
             st.dataframe(cerrados[["Paciente", "Medicamento", "Prestado", "Devuelto"]].assign(
-                Fecha=cerrados["Fecha"].dt.strftime("%d/%m/%Y")), hide_index=True, use_container_width=True)
+                **{"Valor prestado": cerrados["Valor prestado"].where(cerrados["Precio"] > 0)},
+                Fecha=cerrados["Fecha"].dt.strftime("%d/%m/%Y")), hide_index=True, use_container_width=True,
+                column_config=_num_cfg(st, ["Valor prestado"]))
 
 
 def _ingresos(st: Any, ctx: dict[str, Any], d: pd.DataFrame, cat: pd.DataFrame, mov: pd.DataFrame) -> None:
@@ -792,7 +802,7 @@ def render(st: Any, *, leer: Callable[[str], pd.DataFrame], guardar: Callable[[s
     d = md.preparar(mov)
     s = md.stock(d, cat, hoy)
     ctx["controles"] = md.ultimo_control(d)
-    pr = md.prestamos(d, hoy)
+    pr = md.prestamos(d, hoy, cat)
     atrasados = int((pr["Días de atraso"] > 0).sum()) if len(pr) else 0
     vig = float(s["Vigentes"].sum()) if len(s) else 0.0
     kp = [("Unidades vigentes", f"{vig:g}", f"{len(s[s['Vigentes'] > 0])} medicamentos por grupo" if len(s) else ""),
