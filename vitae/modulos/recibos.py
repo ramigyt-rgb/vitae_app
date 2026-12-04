@@ -156,7 +156,7 @@ def pdf_recibo(datos: dict[str, Any], logo: Any = None) -> bytes:
         xr = x0 + w - 7 * mm
         c.setFillColor(oscuro)
         c.setFont("Helvetica-Bold", 17)
-        c.drawRightString(xr, top - 13 * mm, "RECIBO DE PAGO")
+        c.drawRightString(xr, top - 13 * mm, str(datos.get("titulo") or "RECIBO DE PAGO"))
         c.setFont("Helvetica", 9.5)
         c.setFillColor(gris)
         c.drawRightString(xr, top - 19 * mm, f"N° {datos.get('numero', '')}")
@@ -175,12 +175,14 @@ def pdf_recibo(datos: dict[str, Any], logo: Any = None) -> bytes:
         c.drawCentredString(xr - caja_w / 2, cy + 4.3 * mm, dinero(datos.get("importe", 0), moneda))
         # Renglones
         y = top - 42 * mm
-        renglones = [("Recibimos de", str(datos.get("recibimos_de") or ""))]
+        renglones = [(str(datos.get("etiqueta_de") or "Recibimos de"), str(datos.get("recibimos_de") or ""))]
         if str(datos.get("documento") or "").strip():
             renglones.append(("DNI / CUIT", str(datos["documento"]).strip()))
         renglones += [("La suma de", importe_en_letras(datos.get("importe", 0), moneda)),
-                      ("En concepto de", str(datos.get("concepto") or "")),
-                      ("Forma de pago", str(datos.get("forma_pago") or ""))]
+                      ("En concepto de", str(datos.get("concepto") or ""))]
+        if str(datos.get("forma_pago") or "").strip():
+            renglones.append(("Forma de pago", str(datos["forma_pago"])))
+        renglones += [(str(e), str(v)) for e, v in (datos.get("renglones_extra") or []) if str(v).strip()]
         if str(datos.get("observaciones") or "").strip():
             renglones.append(("Observaciones", str(datos["observaciones"]).strip()))
         ancho_valor = w - 14 * mm - 33 * mm - (caja_w + 6 * mm)
@@ -208,9 +210,10 @@ def pdf_recibo(datos: dict[str, Any], logo: Any = None) -> bytes:
         c.line(xr - 62 * mm, fy, xr, fy)
         c.setFont("Helvetica", 8)
         c.setFillColor(gris)
-        c.drawCentredString(xr - 31 * mm, fy - 4 * mm, f"Firma y aclaración · {datos.get('empresa') or 'Vitae'}")
+        c.drawCentredString(xr - 31 * mm, fy - 4 * mm,
+                            str(datos.get("firma") or f"Firma y aclaración · {datos.get('empresa') or 'Vitae'}"))
         c.setFont("Helvetica-Oblique", 7.5)
-        c.drawString(x0 + 7 * mm, y0 + 6 * mm, "Comprobante de pago. No válido como factura.")
+        c.drawString(x0 + 7 * mm, y0 + 6 * mm, str(datos.get("pie") or "Comprobante de pago. No válido como factura."))
 
     recibo(alto / 2 + margen - 4 * mm, "ORIGINAL")
     recibo(margen, "DUPLICADO")

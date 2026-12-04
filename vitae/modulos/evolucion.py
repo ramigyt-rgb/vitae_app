@@ -621,6 +621,8 @@ def _caja_recepcion(df: pd.DataFrame | None, tabla: str) -> list[pd.DataFrame]:
         empresa = VMR
     d = cx.preparar(df)
     i = d[(d["tipo"] == cx.INGRESO) & d["_activo"] & (d["_mes"] != "")]
+    if "_prof" in i.columns:  # lo cobrado para un profesional no es ingreso de VMR
+        i = i[~i["_prof"].astype(bool)]
     if i.empty:
         return []
     F = "Caja Administración / Quirófano"
@@ -955,6 +957,8 @@ def saldos(dfs: dict[str, pd.DataFrame], mes: str, preparadores: dict[str, Calla
             d = cx.preparar(df)
             for mon in ("ARS", "USD"):
                 v = cx.saldo(d, mon, hasta=D + pd.Timedelta(days=1))
+                if hasattr(cx, "PROFESIONALES"):  # la plata de los profesionales no es disponible de VMR
+                    v -= cx.saldo(d, mon, hasta=D + pd.Timedelta(days=1), rubro=cx.PROFESIONALES)
                 if abs(v) > 0.004:
                     out.append(_filas("Caja Administración / Quirófano", "disp_recep", empresa, mon, [mes], [v],
                                       "Caja", [cx.NOMBRE]))
